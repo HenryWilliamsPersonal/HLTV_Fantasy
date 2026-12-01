@@ -12,10 +12,14 @@ Each target is its own logistic model. Its base input is HLTV's rate:
              match_rate for boosters)
   the app    HLTV's published rate (players.boosters_json / roles_json)
 HLTV's rate is a fixed OFFSET (used as published, never re-weighted); the
-model only learns adjustments on top of it. An input group is kept for a
-target only if it improves that target's walk-forward Brier score on months
-BEFORE the test period (forward selection, select_groups); a target with no
-group kept is HLTV's rate exactly.
+model only learns adjustments on top of it, the SAME inputs for every target:
+  str    both teams' HLTV ranks and points        (shared, all players)
+  form   both teams' recent map win rate          (shared, all players)
+  pmap   the player's own rate on this map vs all his maps
+  popp   the player's own rate against this opponent tier vs his overall
+Both player inputs are shrunk toward his overall rate by n / (n + K), so a
+player with little data sits at the shared effect and his own numbers count
+more as his matches build up. All coefficients 0 = HLTV's rate exactly.
 """
 from __future__ import annotations
 
@@ -47,10 +51,18 @@ TARGETS = [b[0] for b in BOOSTERS] + [f"{r[0]}_{t}" for r in ROLES for t in ("ma
 NB = len(BOOSTERS)
 NT = len(TARGETS)
 WINDOW = 187  # days: HLTV's rate window (recovered from its k/n rates)
-# "own" (the player's longer-run rate from our data) is not a candidate: in
-# the app HLTV's published rate is the fuller version of the same figure
-CANDIDATES = ("pform", "str", "form", "opp", "map", "pmap", "maplen", "setting")
+INPUTS = ("str", "form", "pmap", "popp")
+K_PLAYER = 20.0  # shrinkage of the player's own map / opponent-tier rates (matches)
+TIERS = (10, 30)  # opponent rank tiers: 1-10, 11-30, 31+
+# penalty on the adjustments (standardised inputs): strong, so an input that
+# does not pay its way stays near 0 and the target stays at HLTV's rate
+# (swept 1-3000 over Mar-Nov 2026: 1000 = no target worse than HLTV)
+L2 = 1000.0
 LABEL = {**{b[0]: b[2] for b in BOOSTERS}, **{f"{r[0]}_{t}": f"{r[2]} ({t})" for r in ROLES for t in ("max", "small")}}
+
+
+def opp_tier(rank: float) -> int:
+    return sum(rank > t for t in TIERS)
 
 
 def norm(s: Any) -> str:
@@ -143,16 +155,13 @@ def build(conn) -> Dict[str, Any]:
     matches = _load_matches(conn)
     pts = {int(r[0]): (r[1], r[2]) for r in conn.execute("SELECT match_id, hltv_points_1, hltv_points_2 FROM hltv_results")}
     demo_mids = {k[0] for k in demo}
-    maps_all = sorted({k[1] for k in demo})
 
     hist_d = defaultdict(list); hist_v = defaultdict(list)  # pid -> dates / match target vectors (base window)
     own = defaultdict(lambda: EW(NT, 180.0))
-    pform = defaultdict(lambda: EW(NT, 30.0))
+    ptier = defaultdict(lambda: EW(NT, 365.0))  # (pid, opponent tier) -> match-level target values
     pmap = defaultdict(lambda: EW(NT, 365.0))   # (pid, map) -> MAP-level target values
     pall = defaultdict(lambda: EW(NT, 365.0))   # pid -> map-level, all maps
-    conc = defaultdict(lambda: EW(NT, 180.0))   # team -> what players facing it produce
     team_win = defaultdict(lambda: EW(1, 90.0))
-    map_rounds = defaultdict(lambda: EW(1, 365.0))
     glob = EW(NT, 365.0)
 
     F = defaultdict(list)
@@ -197,11 +206,6 @@ def build(conn) -> Dict[str, Any]:
             continue
         gw, gwy = glob.at(dn)
         prior = np.where(gw > 0, (gwy + 0.5) / (gw + 1.0), 0.3)
-        exp_len = []
-        for nm in {x for v in per.values() for x in v["maps"]}:
-            w_, wy_ = map_rounds[nm].at(dn)
-            exp_len.append(float(wy_[0] / w_[0]) if w_[0] > 3 else 21.0)
-        map_len = float(np.mean(exp_len)) if exp_len else 21.0
         pending = []
         for pid, d in per.items():
             t = side[pid]
@@ -229,35 +233,30 @@ def build(conn) -> Dict[str, Any]:
             base = np.where(np.isnan(share), prior, share)
             base_b = np.array([match_rate(float(x), int(m["bo"])) for x in base[:NB]])
             ob = shrink(own[pid], dn, prior, 10.0)
-            pf = shrink(pform[pid], dn, ob, 8.0)
             pa = shrink(pall[pid], dn, prior, 10.0)
-            pm = np.mean([shrink(pmap[(pid, nm)], dn, pa, 10.0) for nm in d["maps"]], axis=0)
-            oc = shrink(conc[m["key"][opp]], dn, prior, 30.0)
+            pm = np.mean([shrink(pmap[(pid, nm)], dn, pa, K_PLAYER) for nm in d["maps"]], axis=0)
+            orank = _rank_val(m["rank"].get(opp))
+            tier = opp_tier(orank)
+            pt = shrink(ptier[(pid, tier)], dn, ob, K_PLAYER)
             sw, swy = team_win[m["key"][t]].at(dn); ow, owy = team_win[m["key"][opp]].at(dn)
             F["dn"].append(dn); F["mid"].append(m["match_id"]); F["pid"].append(pid); F["bo"].append(int(m["bo"]))
             F["n"].append(n); F["y"].append(y)
-            F["base"].append(np.concatenate([base_b, base[NB:]])); F["own"].append(ob); F["pform"].append(pf)
-            F["pmap"].append(pm); F["pall"].append(pa); F["opp"].append(oc); F["prior"].append(prior)
-            F["orank"].append(_rank_val(m["rank"].get(opp))); F["srank"].append(_rank_val(m["rank"].get(t)))
+            F["base"].append(np.concatenate([base_b, base[NB:]])); F["own"].append(ob)
+            F["pmap"].append(pm); F["pall"].append(pa); F["popp"].append(pt)
+            F["orank"].append(orank); F["srank"].append(_rank_val(m["rank"].get(t)))
             F["opts"].append(float(hpts.get(opp) or 0)); F["spts"].append(float(hpts.get(t) or 0))
             F["sform"].append(float((swy[0] + 2.5) / (sw[0] + 5))); F["oform"].append(float((owy[0] + 2.5) / (ow[0] + 5)))
-            F["mapmix"].append(np.array([d["maps"].count(x) / len(d["maps"]) for x in maps_all]))
-            F["maplen"].append(map_len)
-            pending.append((pid, y, map_y, d["maps"], m["key"][opp]))
-        for pid, y, map_y, maps_, okey in pending:
+            pending.append((pid, y, map_y, d["maps"], tier))
+        for pid, y, map_y, maps_, tier in pending:
             w = (~np.isnan(y)).astype(float); y0 = np.nan_to_num(y)
             hist_d[pid].append(dn); hist_v[pid].append(y)
-            own[pid].add(dn, y0, w); pform[pid].add(dn, y0, w); conc[okey].add(dn, y0, w); glob.add(dn, y0, w)
+            own[pid].add(dn, y0, w); ptier[(pid, tier)].add(dn, y0, w); glob.add(dn, y0, w)
             for my, nm in zip(map_y, maps_):
                 mw = (~np.isnan(my)).astype(float); m0 = np.nan_to_num(my)
                 pmap[(pid, nm)].add(dn, m0, mw); pall[pid].add(dn, m0, mw)
-        for name, sc1, sc2, _bt in played:
-            map_rounds[norm(name)].add(dn, np.array([float(sc1 + sc2)]), np.ones(1))
         for k, w in team_updates:
             team_win[k].add(dn, np.array([w]), np.ones(1))
-    A = {k: np.array(v) for k, v in F.items()}
-    A["maps_all"] = maps_all
-    return A
+    return {k: np.array(v) for k, v in F.items()}
 
 
 def offset(A: Dict[str, Any], ti: int, base_override: Optional[np.ndarray] = None) -> np.ndarray:
@@ -266,27 +265,20 @@ def offset(A: Dict[str, Any], ti: int, base_override: Optional[np.ndarray] = Non
     return logit(np.clip(base, 0.005, 0.995))
 
 
-def design(A: Dict[str, Any], ti: int, groups, base_override: Optional[np.ndarray] = None) -> np.ndarray:
+def design(A: Dict[str, Any], ti: int, groups=INPUTS) -> np.ndarray:
     """The adjustment inputs (HLTV's rate itself is the offset, not a column).
     No groups -> no columns -> the prediction is HLTV's rate exactly."""
-    b0 = offset(A, ti)
-    bo = A["bo"]
-    cols = [np.ones(len(bo))] if groups else []  # a shift, only with real inputs
+    cols = [np.ones(len(A["dn"]))] if groups else []  # a shift, only with real inputs
     lg = lambda v: logit(v[:, ti])  # noqa: E731
     g = {
-        "own": [lg(A["own"]) - b0],
-        "pform": [lg(A["pform"]) - lg(A["own"])],
         "str": [np.log(A["orank"]), np.log(A["srank"]), np.log1p(A["opts"]), np.log1p(A["spts"])],
         "form": [A["sform"], A["oform"]],
-        "opp": [lg(A["opp"]) - lg(A["prior"])],
-        "map": [A["mapmix"][:, i] for i in range(1, A["mapmix"].shape[1])],
         "pmap": [lg(A["pmap"]) - lg(A["pall"])],
-        "maplen": [A["maplen"], np.abs(np.log(A["orank"]) - np.log(A["srank"]))],
-        "setting": [(bo == 1).astype(float), (bo == 5).astype(float), np.log(np.minimum(A["orank"], A["srank"]))],
+        "popp": [lg(A["popp"]) - lg(A["own"])],
     }
     for name in groups:
         cols += g[name]
-    return np.column_stack(cols) if cols else np.zeros((len(bo), 0))
+    return np.column_stack(cols) if cols else np.zeros((len(A["dn"]), 0))
 
 
 class OffsetLogit:
@@ -317,7 +309,7 @@ class OffsetLogit:
         return 1 / (1 + np.exp(-z))
 
 
-def walk_forward(A, ti: int, groups, months, min_n: int = 8, base_override=None) -> np.ndarray:
+def walk_forward(A, ti: int, months, groups=INPUTS, min_n: int = 8, base_override=None, l2: float = L2) -> np.ndarray:
     """Predictions for the rows of `months`, each month fitted on the rows before it."""
     import datetime as dt
 
@@ -332,29 +324,5 @@ def walk_forward(A, ti: int, groups, months, min_n: int = 8, base_override=None)
         tr = ok & (dn < a); te = ok & (dn >= a) & (dn < b)
         if not te.any() or tr.sum() < 300 or len(np.unique(y[tr])) < 2:
             continue
-        out[te] = OffsetLogit().fit(X[tr], y[tr], off[tr]).predict(X[te], off_te[te])
+        out[te] = OffsetLogit().fit(X[tr], y[tr], off[tr], l2).predict(X[te], off_te[te])
     return out
-
-
-def select_groups(A, ti: int, months, min_gain: float = 0.001) -> List[str]:
-    """Forward selection on `months` (before the test period): add the input
-    group that lowers the walk-forward Brier score most, while it lowers it
-    by at least `min_gain` (relative)."""
-    y = A["y"][:, ti]
-
-    def brier(groups):
-        p = walk_forward(A, ti, groups, months)
-        s = ~np.isnan(p)
-        return float(np.mean((p[s] - y[s]) ** 2)) if s.any() else np.inf
-
-    chosen: List[str] = []
-    cur = brier(chosen)
-    while True:
-        trials = {g: brier(chosen + [g]) for g in CANDIDATES if g not in chosen}
-        if not trials:
-            break
-        g, e = min(trials.items(), key=lambda kv: kv[1])
-        if e > cur * (1 - min_gain):
-            break
-        chosen.append(g); cur = e
-    return chosen

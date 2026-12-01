@@ -209,7 +209,7 @@ def map_pages(match_id: int, n_maps: int) -> Dict[str, Dict[str, Any]]:
 
 def process(match: Dict[str, Any]) -> Dict[str, Any]:
     from backend.services import demo_fetch
-    from backend.services.demo_triggers import compute_map, load_map, with_page
+    from backend.services.demo_triggers import load_map, with_page
 
     mid = int(match["match_id"])
     try:

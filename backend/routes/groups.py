@@ -2893,8 +2893,8 @@ def _assemble_stage_stats(
     playoff padding (the round a bye skips) stay separate."""
     rounds = _GROUP_STAGE_ROUNDS.get(group_format, [])
     stages = [
-        {"key": rk, "label": lbl, "full": full, "phase": "group", "bracket": side, "opener": i == 0}
-        for i, (rk, lbl, full, side, _slots) in enumerate(rounds)
+        {"key": rkey, "label": lbl, "full": full, "phase": "group", "bracket": side, "opener": i == 0}
+        for i, (rkey, lbl, full, side, _slots) in enumerate(rounds)
     ]
     po = playoff or {}
     round_labels = po.get("round_labels") or []
@@ -2905,26 +2905,26 @@ def _assemble_stage_stats(
             "phase": "playoff", "bracket": "playoff", "opener": False,
         })
     all_keys = [st["key"] for st in stages]
-    fold = {mk: rk for rk, _lbl, _full, _side, mks in rounds for mk in mks}
-    lower_order = [rk for rk, _lbl, _full, side, _slots in rounds if side == "lower"]
+    fold = {mk: rkey for rkey, _lbl, _full, _side, mks in rounds for mk in mks}
+    lower_order = [rkey for rkey, _lbl, _full, side, _slots in rounds if side == "lower"]
     # The third-place decider is an extra match, not a round anyone misses.
     penalty_keys = po_keys[:-1] if po.get("third_place") else po_keys
 
-    def missed_after(rk: str) -> List[str]:
-        """Rounds a team knocked out in `rk` never plays (the penalty is -3 each)."""
-        if rk in lower_order:
-            return lower_order[lower_order.index(rk) + 1:] + penalty_keys
-        if rk in penalty_keys:
-            return penalty_keys[penalty_keys.index(rk) + 1:]
-        if rk in po_keys:
+    def missed_after(rkey: str) -> List[str]:
+        """Rounds a team knocked out in `rkey` never plays (the penalty is -3 each)."""
+        if rkey in lower_order:
+            return lower_order[lower_order.index(rkey) + 1:] + penalty_keys
+        if rkey in penalty_keys:
+            return penalty_keys[penalty_keys.index(rkey) + 1:]
+        if rkey in po_keys:
             return []
         return list(penalty_keys)
 
     def folded(raw: Dict[str, float]) -> Dict[str, float]:
         out: Dict[str, float] = {}
         for mk, v in raw.items():
-            rk = fold.get(mk, mk)
-            out[rk] = out.get(rk, 0.0) + float(v)
+            rkey = fold.get(mk, mk)
+            out[rkey] = out.get(rkey, 0.0) + float(v)
         return out
 
     ranks = team_rank_by_id or {}
@@ -2963,25 +2963,25 @@ def _assemble_stage_stats(
             if not missed:
                 continue
             share = pts_k / len(missed)
-            for rk in missed:
-                e = elim_before.setdefault(rk, [0.0, 0.0])
+            for rkey in missed:
+                e = elim_before.setdefault(rkey, [0.0, 0.0])
                 e[0] += p_k
                 e[1] += share
         team_elim_before[tid_i] = elim_before
         bye_prob = float((po.get("bye_prob") or {}).get(str(tid)) or 0.0)
         rounds_out: Dict[str, Dict[str, Any]] = {}
-        for rk in all_keys:
-            play = float(reach.get(rk, 0.0))
-            eb = elim_before.get(rk) or [0.0, 0.0]
-            rounds_out[rk] = {
+        for rkey in all_keys:
+            play = float(reach.get(rkey, 0.0))
+            eb = elim_before.get(rkey) or [0.0, 0.0]
+            rounds_out[rkey] = {
                 "play": play,
-                "win": (wins.get(rk, 0.0) / play) if play > 0 else 0.0,
+                "win": (wins.get(rkey, 0.0) / play) if play > 0 else 0.0,
                 "opponents": {
                     str(o): {"play": c[0], "win": (c[1] / c[0] if c[0] > 0 else 0.0)}
-                    for o, c in (opps.get(rk) or {}).items()
+                    for o, c in (opps.get(rkey) or {}).items()
                 },
                 "elim_before": {"prob": eb[0], "points": eb[1]},
-                "bye": bye_prob if (po_keys and rk == po_keys[0]) else 0.0,
+                "bye": bye_prob if (po_keys and rkey == po_keys[0]) else 0.0,
             }
         teams[str(tid)] = {
             "rounds": rounds_out,
@@ -3013,9 +3013,9 @@ def _assemble_stage_stats(
                     dest[bid] = list(v)
                 else:
                     cell[0] += v[0]
-        for rk, bucket in boost_merged.items():
-            if rk in row["stages"]:
-                row["stages"][rk]["boosters"] = _booster_list(bucket)
+        for rkey, bucket in boost_merged.items():
+            if rkey in row["stages"]:
+                row["stages"][rkey]["boosters"] = _booster_list(bucket)
         opp_merged: Dict[str, Dict[int, List[float]]] = {}
         for mk, per_opp in (acc["opp_pts"].get(pid) or {}).items():
             dest = opp_merged.setdefault(fold.get(mk, mk), {})
@@ -3023,9 +3023,9 @@ def _assemble_stage_stats(
                 cell = dest.setdefault(int(o), [0.0, 0.0, 0.0, 0.0])
                 for i in range(4):
                     cell[i] += v[i]
-        for rk, per_opp in opp_merged.items():
-            if rk in row["stages"]:
-                row["stages"][rk]["opponents"] = {
+        for rkey, per_opp in opp_merged.items():
+            if rkey in row["stages"]:
+                row["stages"][rkey]["opponents"] = {
                     str(o): {"rating": v[0], "win": v[1], "role": v[2], "booster": v[3], "total": sum(v)}
                     for o, v in per_opp.items()
                 }
@@ -3039,10 +3039,10 @@ def _assemble_stage_stats(
     for pid_s, per_round in (po.get("player_stage_ev") or {}).items():
         row = players.setdefault(pid_s, {"stages": {}, "padding": {"rating": 0, "win": 0, "role": 0, "booster": 0, "total": 0}, "penalty": 0.0})
         for r, cell in per_round.items():
-            rk = po_keys[int(r)]
-            row["stages"][rk] = dict(cell)
-            row["stages"][rk]["boosters"] = ((po.get("player_stage_boost") or {}).get(pid_s) or {}).get(str(r)) or []
-            row["stages"][rk]["opponents"] = ((po.get("player_round_opp_pts") or {}).get(pid_s) or {}).get(str(r)) or {}
+            rkey = po_keys[int(r)]
+            row["stages"][rkey] = dict(cell)
+            row["stages"][rkey]["boosters"] = ((po.get("player_stage_boost") or {}).get(pid_s) or {}).get(str(r)) or []
+            row["stages"][rkey]["opponents"] = ((po.get("player_round_opp_pts") or {}).get(pid_s) or {}).get(str(r)) or {}
         row["playoff_penalty"] = float((po.get("player_penalty") or {}).get(pid_s) or 0.0)
         row["playoff_padding"] = dict(
             (po.get("player_playoff_padding") or {}).get(pid_s)
@@ -3056,8 +3056,8 @@ def _assemble_stage_stats(
         if tid_i is None:
             continue
         eb_rounds = team_elim_before.get(tid_i) or {}
-        for rk, eb in eb_rounds.items():
-            cell = row["stages"].setdefault(rk, {"rating": 0.0, "win": 0.0, "role": 0.0, "booster": 0.0, "total": 0.0})
+        for rkey, eb in eb_rounds.items():
+            cell = row["stages"].setdefault(rkey, {"rating": 0.0, "win": 0.0, "role": 0.0, "booster": 0.0, "total": 0.0})
             cell["win"] = float(cell.get("win") or 0.0) + eb[1]
             cell["total"] = float(cell.get("total") or 0.0) + eb[1]
     return {"stages": stages, "teams": teams, "players": players}

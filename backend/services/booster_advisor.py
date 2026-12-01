@@ -511,7 +511,6 @@ def suggestions(event_id: int, user_key: str, max_age: float = FEED_MAX_AGE) -> 
             "player_id": pid, "name": name, "team_id": tid,
             "match": match, "assigned": assigned, "played": played, "record": [wins, losses],
             "rates": {int(k): float(v) for k, v in rates.items()},
-            "rates_source": "hltv" if pid in live_rates else "stored",
             "suggestion": None, "plan": [],
         }
         players.append(entry)

@@ -461,29 +461,40 @@ def loaded() -> bool:
         return bool(_STATE.get("fits"))
 
 
+_TEAM_CACHE: Dict[int, tuple] = {}
+_TEAM_TTL_S = 300.0
+
+
 def _team(tid: int, rank: Any = None) -> Dict[str, Any]:
-    """Key, rank and HLTV points of a team as the predictor needs them."""
-    from backend.data.db import connect
-    from backend.services import team_strength
+    """Key, rank and HLTV points of a team as the predictor needs them (the
+    given rank, e.g. a snapshot's, else the team's current one)."""
     from backend.services.rating_model_study import UNRANKED
 
-    try:
-        prof = team_strength._team_profile(int(tid))
-    except Exception:  # noqa: BLE001
-        prof = {}
-    conn = connect()
-    try:
-        row = conn.execute("SELECT hltv_points FROM teams WHERE team_id = ?", (int(tid),)).fetchone()
-    finally:
-        conn.close()
-    r = rank if rank is not None else prof.get("hltv_rank")
+    hit = _TEAM_CACHE.get(int(tid))
+    if not hit or time.time() - hit[0] > _TEAM_TTL_S:
+        from backend.data.db import connect
+        from backend.services import team_strength
+
+        try:
+            prof = team_strength._team_profile(int(tid))
+        except Exception:  # noqa: BLE001
+            prof = {}
+        conn = connect()
+        try:
+            row = conn.execute("SELECT hltv_points FROM teams WHERE team_id = ?", (int(tid),)).fetchone()
+        finally:
+            conn.close()
+        hit = (time.time(), str(prof.get("key") or ""), prof.get("hltv_rank"), float((row[0] if row else 0) or 0))
+        _TEAM_CACHE[int(tid)] = hit
+    _t, key, own_rank, points = hit
+    r = rank if rank is not None else own_rank
     try:
         r = float(r)
     except (TypeError, ValueError):
         r = UNRANKED
     if not 0 < r < 300:
         r = UNRANKED
-    return {"key": str(prof.get("key") or ""), "rank": r, "points": float((row[0] if row else 0) or 0)}
+    return {"key": key, "rank": r, "points": points}
 
 
 def _base(boosters: Dict[int, float], roles: Dict[str, Any]) -> np.ndarray:

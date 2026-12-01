@@ -215,7 +215,6 @@ def _compute(deaths, ends, official, freeze, parser, trade_phase: int = 0) -> Di
 
     st: Dict[str, Dict[str, float]] = defaultdict(lambda: defaultdict(float))
     kills_in = defaultdict(lambda: defaultdict(int))
-    hs_in = defaultdict(int)
     dmg_assist_in = defaultdict(lambda: defaultdict(int))
     died_in = defaultdict(set)
     traded_in = defaultdict(set)

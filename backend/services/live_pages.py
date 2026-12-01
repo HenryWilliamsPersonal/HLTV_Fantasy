@@ -24,7 +24,7 @@ import threading
 import time
 from typing import Any, Callable, Dict, List, Optional
 
-from backend.services.event_format import _BRACKET_JSON_RE, _SWISS_JSON_RE, _de_slots, _decode_attr_json, _slot_side_team
+from backend.services.event_format import _BRACKET_JSON_RE, _MULTI_JSON_RE, _SWISS_JSON_RE, _de_slots, _decode_attr_json, _slot_side_team
 
 logger = logging.getLogger(__name__)
 
@@ -83,12 +83,25 @@ def _ts(value: Any) -> Optional[float]:
     return ts / 1000.0 if ts > 10_000_000_000 else ts
 
 
+def _swiss_groups(html: str) -> List[Dict[str, Any]]:
+    """The page's Swiss group JSON: the single-stage blob, or from a Major's
+    multi-stage blob (HLTV ~2026-12) the stage the page is about
+    (selectedStage), then the others."""
+    groups = [d for d in (_decode_attr_json(raw) for raw in _SWISS_JSON_RE.findall(html or "")) if d]
+    for raw in _MULTI_JSON_RE.findall(html or ""):
+        data = _decode_attr_json(raw) or {}
+        stages = [st.get("group") for st in (data.get("swissStages") or []) if isinstance(st, dict)]
+        sel = data.get("selectedStage") or {}
+        idx = sel.get("index") if str(sel.get("type") or "").lower() == "swiss" else None
+        if isinstance(idx, int) and 0 <= idx < len(stages):
+            stages.insert(0, stages.pop(idx))
+        groups += [g for g in stages if isinstance(g, dict)]
+    return groups
+
+
 def parse_swiss(html: str, to_tid: Callable[[Optional[int]], Optional[int]]) -> Dict[int, Dict[str, Any]]:
     out: Dict[int, Dict[str, Any]] = {}
-    for raw in _SWISS_JSON_RE.findall(html or ""):
-        data = _decode_attr_json(raw)
-        if not data:
-            continue
+    for data in _swiss_groups(html):
         results: Dict[int, Dict[str, Any]] = {}
         for r in data.get("results") or []:
             if not isinstance(r, dict) or r.get("team1Score") is None:

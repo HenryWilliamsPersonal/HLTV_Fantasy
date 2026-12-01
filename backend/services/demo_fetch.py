@@ -64,9 +64,12 @@ def download(match_id: int) -> Dict[str, Any]:
         raise RuntimeError(f"No demo link on the match page of {match_id}")
     target = DEMO_DIR / str(int(match_id))
     target.mkdir(parents=True, exist_ok=True)
-    for f in target.glob("*.crdownload"):
-        f.unlink(missing_ok=True)
-    before = {f.name for f in target.iterdir()}
+    # leftovers of a run a restart cut off (the archive, unpacked demos): a new
+    # download of the same archive would overwrite the old file, so a check
+    # for NEW names never sees it finish
+    for f in target.iterdir():
+        if f.is_file():
+            f.unlink(missing_ok=True)
     started = time.time()
 
     def session(driver):
@@ -79,7 +82,7 @@ def download(match_id: int) -> Dict[str, Any]:
         seen_partial = False
         last_size, last_growth = -1, time.time()
         while time.time() < deadline:
-            files = [f for f in target.iterdir() if f.name not in before]
+            files = [f for f in target.iterdir() if f.stat().st_mtime >= started - 2]
             partial = [f for f in files if f.suffix == ".crdownload"]
             done = [f for f in files if f.suffix != ".crdownload" and f.stat().st_size > 0]
             if done and not partial:

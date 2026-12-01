@@ -1,199 +1,108 @@
-"""Trigger model vs the flat per-player rate the app uses today, on held-out
-matches (walk-forward: each test month is predicted by a model fitted on
-the months before it).
+"""The trigger model vs HLTV's rates, for every booster and role.
 
-Unit = one player in one match, as HLTV scores it: a booster pays when it
-triggers on any map of the match; a role is scored on the series rate.
-  flat         the player's share of matches the booster triggered in, last
-               180 days (HLTV's published rate is this kind of figure), turned
-               into the series length the way the app does (match_rate)
-  model        per-map chances from strength / form / opponent, no map
-               knowledge, over the series' expected number of maps (a fair
-               pre-match forecast)
-  model+maps   the same with the maps actually played (what the veto model's
-               map odds could add at most)
-  hltv         HLTV's own published rate (players.boosters_json), November only:
-               it was read late November, so it already contains those matches
-Usage: python -m backend.services.trigger_model_compare [test months]
+1. Input selection per target on the SELECTION months only (walk-forward).
+2. Test months (after them), each fitted on the months before:
+   a. vs HLTV's rate rebuilt from our data (HLTV's own window, 187 days):
+      every test month, every target
+   b. vs HLTV's PUBLISHED rates (players.boosters_json / roles_json, read in
+      the last days of the data): the last test month only, with the model's
+      base input swapped for those same published rates -- exactly what the
+      app would do. Those rates already contain that month's matches, which
+      flatters HLTV.
+Ranges: 95%, whole matches resampled (the players of a match share its outcome).
+Usage: python -m backend.services.trigger_model_compare
 """
 from __future__ import annotations
 
 import datetime as dt
-import sys
+import json
 from collections import defaultdict
 
 import numpy as np
 
 from backend.data.db import connect
 from backend.services import trigger_model as tm
-from backend.services.swiss_booster_assignment import EXPECTED_MAPS, match_rate
+from backend.services.swiss_booster_assignment import match_rate
 
-TEST_MONTHS = int(sys.argv[1]) if len(sys.argv) > 1 else 3
-NO_MAP = lambda g: tuple(x for x in g if x not in ("map", "pmap"))  # noqa: E731
-
-
-def months_back(end_dn: int, n: int):
-    out, d = [], dt.date.fromordinal(int(end_dn)).replace(day=1)
-    for _ in range(n):
-        out.append(d); d = (d - dt.timedelta(days=1)).replace(day=1)
-    return sorted(out)
+SELECT_MONTHS = [dt.date(2026, m, 1) for m in (4, 5, 6, 7, 8)]
+TEST_MONTHS = [dt.date(2026, m, 1) for m in (9, 10, 11)]
 
 
-def skill_ci(rows, base: str, new: str, keys, n_boot: int = 1000, seed: int = 7) -> tuple:
-    """95% range of the Brier improvement of `new` over `base` (summed over
-    `keys`), resampling whole MATCHES: the ten players of one match share
-    its outcome, so they are not independent draws."""
-    mids = sorted({r["mid"] for r in rows})
-    pos = {m: i for i, m in enumerate(mids)}
-    eb = np.zeros(len(mids)); en = np.zeros(len(mids))
-    for r in rows:
-        for k in keys:
-            if k in r[base] and k in r[new]:
-                eb[pos[r["mid"]]] += (r[base][k] - r["y"][k]) ** 2
-                en[pos[r["mid"]]] += (r[new][k] - r["y"][k]) ** 2
-    rng = np.random.default_rng(seed)
-    idx = rng.integers(0, len(mids), size=(n_boot, len(mids)))
-    sk = 100 * (eb[idx].sum(1) - en[idx].sum(1)) / eb[idx].sum(1)
+def skill_ci(mids, e_base, e_new, n_boot=1000, seed=7):
+    um, inv = np.unique(mids, return_inverse=True)
+    sb = np.bincount(inv, e_base, len(um)); sn = np.bincount(inv, e_new, len(um))
+    idx = np.random.default_rng(seed).integers(0, len(um), size=(n_boot, len(um)))
+    sk = 100 * (sb[idx].sum(1) - sn[idx].sum(1)) / sb[idx].sum(1)
     return float(np.percentile(sk, 2.5)), float(np.percentile(sk, 97.5))
 
 
-def ci_txt(ci: tuple) -> str:
+def ci_txt(ci):
     lo, hi = ci
-    mark = "  real" if lo > 0 else ("  WORSE" if hi < 0 else "")
-    return f"[{lo:+5.1f}, {hi:+5.1f}]{mark}"
+    return f"[{lo:+5.1f}, {hi:+5.1f}]" + ("  better" if lo > 0 else ("  WORSE" if hi < 0 else ""))
+
+
+def table(title, A, P_base, P_model, rows_mask):
+    print(title)
+    print(f"  {'target':28s} {'n':>6s} {'rate':>6s} {'hltv':>7s} {'model':>7s} {'skill':>7s}   95% range")
+    tot_b = tot_m = 0.0
+    eb_all = defaultdict(float); em_all = defaultdict(float)
+    for ti, key in enumerate(tm.TARGETS):
+        y = A["y"][:, ti]
+        s = rows_mask & ~np.isnan(y) & ~np.isnan(P_model[:, ti]) & ~np.isnan(P_base[:, ti])
+        if s.sum() < 30:
+            continue
+        eb = (P_base[s, ti] - y[s]) ** 2; em = (P_model[s, ti] - y[s]) ** 2
+        tot_b += eb.mean(); tot_m += em.mean()
+        for mid, a, b in zip(A["mid"][s], eb, em):
+            eb_all[mid] += a; em_all[mid] += b
+        print(f"  {tm.LABEL[key]:28s} {s.sum():6d} {100 * y[s].mean():5.1f}% {eb.mean():7.4f} {em.mean():7.4f} "
+              f"{100 * (eb.mean() - em.mean()) / eb.mean():+6.1f}%   {ci_txt(skill_ci(A['mid'][s], eb, em))}")
+    mids = np.array(list(eb_all)); ci = skill_ci(mids, np.array([eb_all[m] for m in mids]), np.array([em_all[m] for m in mids]))
+    print(f"  {'ALL TARGETS (sum of Brier)':28s} {'':6s} {'':6s} {tot_b:7.3f} {tot_m:7.3f} {100 * (tot_b - tot_m) / tot_b:+6.1f}%   {ci_txt(ci)}\n")
 
 
 def main():
     conn = connect()
     A = tm.build(conn)
-    hltv = {}
-    import json
-
-    for pid, bj in conn.execute("SELECT player_id, boosters_json FROM players WHERE boosters_json LIKE '{%'"):
-        hltv[int(pid)] = json.loads(bj)
+    pub = {int(r[0]): (json.loads(r[1] or "{}"), json.loads(r[2] or "{}"))
+           for r in conn.execute("SELECT player_id, boosters_json, roles_json FROM players WHERE boosters_json LIKE '{%'")}
     conn.close()
-
     dn = A["dn"]
-    months = months_back(dn.max(), TEST_MONTHS)
-    nrow = len(dn)
-    P = {k: np.full((nrow, tm.NT), np.nan) for k in ("model", "maps", "own")}
-    tested = np.zeros(nrow, bool)
-    for mo in months:
-        a = mo.toordinal(); b = ((mo.replace(day=28) + dt.timedelta(days=4)).replace(day=1)).toordinal()
-        train = (dn < a) & (A["n"] >= 10)
-        test = (dn >= a) & (dn < b) & (A["n"] >= 10) & (A["flat_n"] >= 5)
-        tested |= test
-        for ti, t in enumerate(tm.TRIGGERS):
-            P["maps"][test, ti] = tm.fit_predict(A, ti, train, test)
-            P["model"][test, ti] = tm.fit_predict(A, ti, train, test, NO_MAP(t[3]))
-            P["own"][test, ti] = tm.fit_predict(A, ti, train, test, ("own",))
+    print(f"rows: {len(dn)} player-matches, {dt.date.fromordinal(int(dn.min()))} – {dt.date.fromordinal(int(dn.max()))}\n")
 
-    # per player-match rows
-    groups = defaultdict(list)
-    for i in np.where(tested)[0]:
-        groups[(int(A["mid"][i]), int(A["pid"][i]))].append(i)
-    rows = []
-    for (mid, pid), idx in groups.items():
-        idx = np.array(idx)
-        bo = int(A["bo"][idx[0]])
-        em = EXPECTED_MAPS.get(bo, 2.4)
-        Y = A["y"][idx]; W = A["rounds"][idx].astype(float)
-        flat = A["flat"][idx[0]]
-        r = {"mid": mid, "pid": pid, "bo": bo, "dn": int(A["dn"][idx[0]]), "y": {}, "flat": {}, "model": {}, "maps": {}, "hltv": {}, "hltv+model": {}, "hltv+maps": {}}
-        for ti, (key, bid, kind, _g) in enumerate(tm.TRIGGERS):
-            if kind == "b":
-                r["y"][key] = float(Y[:, ti].max())
-                r["flat"][key] = match_rate(float(flat[ti]), bo)
-                pbar = float(np.mean(P["model"][idx, ti]))
-                r["model"][key] = 1 - (1 - pbar) ** em
-                # the maps actually played, but the series' EXPECTED number of
-                # maps (how many were played is not known before the match)
-                r["maps"][key] = 1 - (1 - float(np.mean(P["maps"][idx, ti]))) ** em
-                if pid in hltv and str(bid) in hltv[pid]:
-                    h = float(hltv[pid][str(bid)])
-                    r["hltv"][key] = match_rate(h, bo)
-                    # the model's adjustment (opponent, form, ...) on top of HLTV's rate
-                    h_map = 1 - (1 - min(h, 0.9999)) ** (1 / EXPECTED_MAPS[3])
-                    own = tm.logit(P["own"][idx, ti])
-                    for k, src in (("hltv+model", "model"), ("hltv+maps", "maps")):
-                        adj = np.mean(1 / (1 + np.exp(-(tm.logit(np.array([h_map])) + tm.logit(P[src][idx, ti]) - own))))
-                        r[k][key] = 1 - (1 - float(adj)) ** em
-            else:
-                ok = ~np.isnan(Y[:, ti])
-                if not ok.any():
-                    continue
-                r["y"][key] = float(np.average(Y[ok, ti], weights=W[ok]))
-                r["flat"][key] = float(flat[ti])
-                r["model"][key] = float(np.average(P["model"][idx[ok], ti], weights=W[ok]))
-                r["maps"][key] = float(np.average(P["maps"][idx[ok], ti], weights=W[ok]))
-        rows.append(r)
+    chosen = {}
+    print("INPUTS KEPT per target (selected on Apr–Aug 2026 only):")
+    for ti, key in enumerate(tm.TARGETS):
+        chosen[key] = tm.select_groups(A, ti, SELECT_MONTHS)
+        print(f"  {tm.LABEL[key]:28s} hltv rate" + "".join(f" + {g}" for g in chosen[key]), flush=True)
+    print()
 
-    first, last = dt.date.fromordinal(min(r["dn"] for r in rows)), dt.date.fromordinal(max(r["dn"] for r in rows))
-    print(f"held-out sample: {len(rows)} player-matches, {len({r['mid'] for r in rows})} matches, {first} – {last}\n")
+    P_model = np.full(A["y"].shape, np.nan)
+    for ti, key in enumerate(tm.TARGETS):
+        P_model[:, ti] = tm.walk_forward(A, ti, chosen[key], TEST_MONTHS)
+    in_test = dn >= TEST_MONTHS[0].toordinal()
+    table(f"a. vs HLTV's rate rebuilt from our data, {TEST_MONTHS[0]:%b}–{TEST_MONTHS[-1]:%b %Y} (Brier, lower is better)",
+          A, A["base"], P_model, in_test)
 
-    print("BOOSTERS: Brier score per player-match (lower is better); skill = improvement over flat")
-    print(f"  {'booster':22s} {'hit %':>6s} {'flat':>7s} {'model':>7s} {'skill':>7s} {'95% range':>15s} {'+maps':>7s} {'skill':>7s}")
-    tot = defaultdict(list)
-    for key, bid, kind, _g in tm.TRIGGERS:
-        if kind != "b":
-            continue
-        y = np.array([r["y"][key] for r in rows])
-        e = {k: np.mean((np.array([r[k][key] for r in rows]) - y) ** 2) for k in ("flat", "model", "maps")}
-        for k, v in e.items():
-            tot[k].append(v)
-        ci = skill_ci(rows, "flat", "model", [key])
-        print(f"  {tm.BOOSTER_LABEL[key]:22s} {100 * y.mean():6.1f} {e['flat']:7.4f} {e['model']:7.4f} {100 * (e['flat'] - e['model']) / e['flat']:+6.1f}% {ci_txt(ci):>15s} {e['maps']:7.4f} {100 * (e['flat'] - e['maps']) / e['flat']:+6.1f}%")
-    f, mo_, mp = (np.mean(tot[k]) for k in ("flat", "model", "maps"))
-    bk = [t[0] for t in tm.TRIGGERS if t[2] == "b"]
-    print(f"  {'ALL (mean)':22s} {'':6s} {f:7.4f} {mo_:7.4f} {100 * (f - mo_) / f:+6.1f}% {ci_txt(skill_ci(rows, 'flat', 'model', bk)):>15s} {mp:7.4f} {100 * (f - mp) / f:+6.1f}%")
-
-    # booster choice: each player-match, the booster with the highest chance
-    print("\nBOOSTER CHOICE: give each player the booster each method rates highest; how often it triggers")
-    bkeys = [t[0] for t in tm.TRIGGERS if t[2] == "b"]
-    for k in ("flat", "model", "maps"):
-        hits = [r["y"][max(bkeys, key=lambda b: r[k][b])] for r in rows]
-        exp = [max(r[k][b] for b in bkeys) for r in rows]
-        print(f"  {k:6s} triggers {100 * np.mean(hits):5.1f}%   (it expected {100 * np.mean(exp):5.1f}%)")
-
-    # calibration of the booster chances
-    print("\nCALIBRATION (all boosters): predicted vs actual trigger rate per band")
-    allp = {k: np.array([r[k][b] for r in rows for b in bkeys]) for k in ("flat", "model")}
-    ally = np.array([r["y"][b] for r in rows for b in bkeys])
-    print(f"  {'band':>9s} " + "  ".join(f"{k + ' pred/actual (n)':>26s}" for k in allp))
-    for lo, hi in ((0, .1), (.1, .2), (.2, .35), (.35, .5), (.5, .7), (.7, 1.01)):
-        cells = []
-        for k, p in allp.items():
-            s = (p >= lo) & (p < hi)
-            cells.append(f"{100 * p[s].mean():6.1f} / {100 * ally[s].mean():5.1f} ({s.sum():5d})" if s.any() else f"{'-':>26s}")
-        print(f"  {f'{lo:.0%}-{min(hi, 1):.0%}':>9s} " + "  ".join(f"{c:>26s}" for c in cells))
-
-    print("\nROLES: series rate error (RMSE) and how often the predicted points tier (5 / 2 / -2) is right")
-    print(f"  {'role':16s} {'flat rmse':>9s} {'model':>8s} {'skill':>7s}   {'flat tier':>9s} {'model':>7s} {'+maps':>7s}")
-    tier = lambda v, hi, lo: 5 if v > hi else (2 if v >= lo else -2)  # noqa: E731
-    for key, (hi, lo) in tm.ROLE_TIERS.items():
-        rs = [r for r in rows if key in r["y"] and not np.isnan(r["flat"][key])]
-        y = np.array([r["y"][key] for r in rs])
-        rm = {k: np.sqrt(np.mean((np.array([r[k][key] for r in rs]) - y) ** 2)) for k in ("flat", "model", "maps")}
-        ta = {k: np.mean([tier(r[k][key], hi, lo) == tier(r["y"][key], hi, lo) for r in rs]) for k in ("flat", "model", "maps")}
-        print(f"  {tm.BOOSTER_LABEL[key]:16s} {rm['flat']:9.4f} {rm['model']:8.4f} {100 * (rm['flat'] - rm['model']) / rm['flat']:+6.1f}%   {100 * ta['flat']:8.1f}% {100 * ta['model']:6.1f}% {100 * ta['maps']:6.1f}%")
-
-    nov = [r for r in rows if dt.date.fromordinal(r["dn"]) >= dt.date.fromordinal(int(dn.max())).replace(day=1) and r["hltv"]]
-    if nov:
-        print(f"\nvs HLTV's OWN published rates, last month only ({len(nov)} player-matches; HLTV's figures already include these matches):")
-        tot = defaultdict(list)
-        for b in bkeys:
-            rs = [r for r in nov if b in r["hltv"]]
-            y = np.array([r["y"][b] for r in rs])
-            for k in ("hltv", "hltv+model", "hltv+maps", "flat", "model", "maps"):
-                tot[k].append(np.mean((np.array([r[k][b] for r in rs]) - y) ** 2))
-        print(f"  {'booster':22s} {'n':>5s} {'hltv':>7s} {'+model':>8s} {'+maps':>8s} {'95% range (+maps)':>22s}")
-        for i, b in enumerate(bkeys):
-            e = {k: tot[k][i] for k in ("hltv", "hltv+model", "hltv+maps")}
-            ci = skill_ci(nov, "hltv", "hltv+maps", [b])
-            print(f"  {tm.BOOSTER_LABEL[b]:22s} {sum(1 for r in nov if b in r['hltv']):5d} {e['hltv']:7.4f} {100 * (e['hltv'] - e['hltv+model']) / e['hltv']:+7.1f}% {100 * (e['hltv'] - e['hltv+maps']) / e['hltv']:+7.1f}% {ci_txt(ci):>22s}")
-        print(f"  {'ALL':22s} {'':5s} {'':7s} {'':8s} {'':8s} {ci_txt(skill_ci(nov, 'hltv', 'hltv+maps', bkeys)):>22s}")
-        h = np.mean(tot["hltv"])
-        print("  mean Brier  " + "  ".join(f"{k} {np.mean(v):.4f} ({100 * (h - np.mean(v)) / h:+.1f}%)" for k, v in tot.items()))
+    # b. published rates, last test month, model's base swapped to them
+    last = TEST_MONTHS[-1].toordinal()
+    has = np.array([p in pub for p in A["pid"]])
+    P_pub = np.full(A["y"].shape, np.nan)
+    for i in np.where(has & (dn >= last))[0]:
+        b, r = pub[int(A["pid"][i])]
+        for j, (_k, bid, _l) in enumerate(tm.BOOSTERS):
+            P_pub[i, j] = match_rate(float(b.get(str(bid), 0) or 0), int(A["bo"][i]))
+        for j, (_k, ridx, *_rest) in enumerate(tm.ROLES):
+            rr = r.get(str(ridx)) or {}
+            mx, sm = float(rr.get("major") or 0), float(rr.get("minor") or 0)
+            P_pub[i, tm.NB + 2 * j] = mx
+            P_pub[i, tm.NB + 2 * j + 1] = min(1.0, mx + sm)
+    P_model_pub = np.full(A["y"].shape, np.nan)
+    for ti, key in enumerate(tm.TARGETS):
+        override = np.where(np.isnan(P_pub[:, ti]), A["base"][:, ti], P_pub[:, ti])
+        P_model_pub[:, ti] = tm.walk_forward(A, ti, chosen[key], [TEST_MONTHS[-1]], base_override=override)
+    table(f"b. vs HLTV's PUBLISHED rates, {TEST_MONTHS[-1]:%b %Y} only (they already include these matches)",
+          A, P_pub, P_model_pub, has & (dn >= last))
 
 
 if __name__ == "__main__":

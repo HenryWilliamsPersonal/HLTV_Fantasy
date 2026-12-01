@@ -3975,15 +3975,21 @@ button:disabled {
 .group-grid:has(.pb-round:nth-child(3)) > .group-block + .group-block { margin-top: 18px; padding-top: 22px; }
 /* columns by group count, each as wide as its bracket and spread evenly:
    no lone group on a last row (4 = 2 x 2); fewer columns when the box is
-   too narrow for them (a group is ~620px, the gap 72px) */
+   too narrow for them (a group panel is ~660px, the gap 20px) */
 :has(> .group-grid) { container-type: inline-size; }
 .group-grid { grid-template-columns: repeat(3, max-content); justify-content: space-evenly; }
 .group-grid:has(> .group-block:nth-child(2):last-child),
 .group-grid:has(> .group-block:nth-child(4):last-child) { grid-template-columns: repeat(2, max-content); }
 .group-grid:has(> .group-block:only-child) { grid-template-columns: max-content; justify-content: start; }
-@container (max-width: 2020px) { .group-grid.group-grid.group-grid.group-grid.group-grid { grid-template-columns: repeat(2, max-content); } }
-@container (max-width: 1330px) { .group-grid.group-grid.group-grid.group-grid.group-grid { grid-template-columns: max-content; justify-content: start; } }
+@container (max-width: 2060px) { .group-grid.group-grid.group-grid.group-grid.group-grid { grid-template-columns: repeat(2, max-content); } }
+@container (max-width: 1380px) { .group-grid.group-grid.group-grid.group-grid.group-grid { grid-template-columns: max-content; justify-content: start; } }
 .group-grid.group-grid.group-grid:has(.pb-round:nth-child(3)) { grid-template-columns: minmax(0, 1fr); justify-content: stretch; }
+/* each group its own panel, the panels close together and centred */
+.group-grid.group-grid { gap: 20px; justify-content: center; }
+.group-grid.group-grid > .group-block,
+.group-grid.group-grid > .group-block + .group-block { margin: 0; padding: 16px 20px 18px; border: 1px solid var(--c-242b35); background: rgba(255, 255, 255, 0.02); }
+.group-brackets .playoff-match-foot { flex-direction: row; gap: 12px; padding: 4px 8px 5px; }
+.group-grid.group-grid > .group-block > .group-block-title { margin: 0 0 2px; padding-bottom: 10px; border-bottom: 1px solid var(--c-242b35); }
 /* Playoff rounds in colour: an edge per stage, the round title to match. */
 .pb-round[data-stage^="round_of"] .playoff-match-card { border-left: 3px solid var(--c-38bdf8); }
 .pb-round[data-stage^="round_of"] .pb-round-title { color: var(--c-38bdf8); }

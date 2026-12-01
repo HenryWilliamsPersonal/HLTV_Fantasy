@@ -11812,7 +11812,8 @@ function GroupBracketVisual({ format, slotIds, nameOf, hltvIdByTeamId, combined,
               const rows = round.straight && want === "a" ? [...m.rows].reverse() : m.rows;
               return (
                 <div className={`pb-match-wrap${cls}`} key={m.key}>
-                  <GroupMatchCard title={m.title} meta={meta} rows={rows} />
+                  {/* final places only: where a loser drops is the lower bracket's placeholder */}
+                  <GroupMatchCard title={m.title} meta={meta} rows={rows} places={(m.places || []).filter((pl) => pl.kind !== "drop")} />
                 </div>
               );
             })}

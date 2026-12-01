@@ -285,6 +285,27 @@ def stop_season_standings():
     return {"status": "stopping" if season_standings.stop() else "idle"}
 
 
+@router.post("/hltv-rates/{event_id}/capture")
+def hltv_rates_capture(event_id: int):
+    """Read and keep HLTV's trigger rates for every player of a live event
+    (services/hltv_event_rates); runs in the background."""
+    from backend.services import hltv_event_rates
+
+    threading.Thread(target=hltv_event_rates.capture, args=(int(event_id),), name=f"rates-{event_id}", daemon=True).start()
+    return {"status": "started", "event_id": int(event_id)}
+
+
+@router.get("/hltv-rates/{event_id}")
+def hltv_rates_status(event_id: int):
+    from backend.data.event_db import get_event_price_map
+    from backend.services import hltv_event_rates
+
+    have = hltv_event_rates.stored(int(event_id))
+    players = set(int(p) for p in (get_event_price_map(int(event_id)) or {}))
+    return {"event_id": int(event_id), "players": len(players), "stored": len(set(have) & players),
+            "sources": sorted({v["source"] for v in have.values()})}
+
+
 @router.post("/fetch-page")
 def fetch_page(payload: Dict[str, Any]):
     """Dev helper: fetch one HLTV page through the shared browser — which
@@ -1379,6 +1400,12 @@ def _run_trigger_backfill_job(job_id: str, event_id, refresh_all: bool = False) 
                                 if pid is not None:
                                     updated_ids.add(int(pid))
                             _ingest_trigger_rates(ptr)
+                            try:  # kept per event too (players.boosters_json is overwritten)
+                                from backend.services import hltv_event_rates
+
+                                hltv_event_rates.store(int(fantasy_id), ptr, "import")
+                            except Exception:  # noqa: BLE001
+                                _admin_logger.exception("Could not keep event %s trigger rates", fantasy_id)
                             new_ids = len(updated_ids) - before
                     except Exception as exc:
                         job["last_error"] = f"Batch {idx + 1}: {exc}"

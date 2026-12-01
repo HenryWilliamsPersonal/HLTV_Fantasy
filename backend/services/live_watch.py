@@ -40,6 +40,12 @@ def _loop() -> None:
         except Exception:  # noqa: BLE001
             logger.exception("Field match refresh tick failed")
         try:
+            from backend.services import hltv_event_rates
+
+            hltv_event_rates.auto_capture(entries)  # HLTV empties a feed when its event ends
+        except Exception:  # noqa: BLE001
+            logger.exception("HLTV event rates capture failed")
+        try:
             from backend.services import event_finish
 
             event_finish.tick(entries)  # a finished event brought up to date once

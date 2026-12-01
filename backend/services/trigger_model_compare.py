@@ -39,6 +39,30 @@ def months_back(end_dn: int, n: int):
     return sorted(out)
 
 
+def skill_ci(rows, base: str, new: str, keys, n_boot: int = 1000, seed: int = 7) -> tuple:
+    """95% range of the Brier improvement of `new` over `base` (summed over
+    `keys`), resampling whole MATCHES: the ten players of one match share
+    its outcome, so they are not independent draws."""
+    mids = sorted({r["mid"] for r in rows})
+    pos = {m: i for i, m in enumerate(mids)}
+    eb = np.zeros(len(mids)); en = np.zeros(len(mids))
+    for r in rows:
+        for k in keys:
+            if k in r[base] and k in r[new]:
+                eb[pos[r["mid"]]] += (r[base][k] - r["y"][k]) ** 2
+                en[pos[r["mid"]]] += (r[new][k] - r["y"][k]) ** 2
+    rng = np.random.default_rng(seed)
+    idx = rng.integers(0, len(mids), size=(n_boot, len(mids)))
+    sk = 100 * (eb[idx].sum(1) - en[idx].sum(1)) / eb[idx].sum(1)
+    return float(np.percentile(sk, 2.5)), float(np.percentile(sk, 97.5))
+
+
+def ci_txt(ci: tuple) -> str:
+    lo, hi = ci
+    mark = "  real" if lo > 0 else ("  WORSE" if hi < 0 else "")
+    return f"[{lo:+5.1f}, {hi:+5.1f}]{mark}"
+
+
 def main():
     conn = connect()
     A = tm.build(conn)
@@ -108,7 +132,7 @@ def main():
     print(f"held-out sample: {len(rows)} player-matches, {len({r['mid'] for r in rows})} matches, {first} – {last}\n")
 
     print("BOOSTERS: Brier score per player-match (lower is better); skill = improvement over flat")
-    print(f"  {'booster':22s} {'hit %':>6s} {'flat':>7s} {'model':>7s} {'skill':>7s} {'+maps':>7s} {'skill':>7s}")
+    print(f"  {'booster':22s} {'hit %':>6s} {'flat':>7s} {'model':>7s} {'skill':>7s} {'95% range':>15s} {'+maps':>7s} {'skill':>7s}")
     tot = defaultdict(list)
     for key, bid, kind, _g in tm.TRIGGERS:
         if kind != "b":
@@ -117,9 +141,11 @@ def main():
         e = {k: np.mean((np.array([r[k][key] for r in rows]) - y) ** 2) for k in ("flat", "model", "maps")}
         for k, v in e.items():
             tot[k].append(v)
-        print(f"  {tm.BOOSTER_LABEL[key]:22s} {100 * y.mean():6.1f} {e['flat']:7.4f} {e['model']:7.4f} {100 * (e['flat'] - e['model']) / e['flat']:+6.1f}% {e['maps']:7.4f} {100 * (e['flat'] - e['maps']) / e['flat']:+6.1f}%")
+        ci = skill_ci(rows, "flat", "model", [key])
+        print(f"  {tm.BOOSTER_LABEL[key]:22s} {100 * y.mean():6.1f} {e['flat']:7.4f} {e['model']:7.4f} {100 * (e['flat'] - e['model']) / e['flat']:+6.1f}% {ci_txt(ci):>15s} {e['maps']:7.4f} {100 * (e['flat'] - e['maps']) / e['flat']:+6.1f}%")
     f, mo_, mp = (np.mean(tot[k]) for k in ("flat", "model", "maps"))
-    print(f"  {'ALL (mean)':22s} {'':6s} {f:7.4f} {mo_:7.4f} {100 * (f - mo_) / f:+6.1f}% {mp:7.4f} {100 * (f - mp) / f:+6.1f}%")
+    bk = [t[0] for t in tm.TRIGGERS if t[2] == "b"]
+    print(f"  {'ALL (mean)':22s} {'':6s} {f:7.4f} {mo_:7.4f} {100 * (f - mo_) / f:+6.1f}% {ci_txt(skill_ci(rows, 'flat', 'model', bk)):>15s} {mp:7.4f} {100 * (f - mp) / f:+6.1f}%")
 
     # booster choice: each player-match, the booster with the highest chance
     print("\nBOOSTER CHOICE: give each player the booster each method rates highest; how often it triggers")
@@ -160,10 +186,12 @@ def main():
             y = np.array([r["y"][b] for r in rs])
             for k in ("hltv", "hltv+model", "hltv+maps", "flat", "model", "maps"):
                 tot[k].append(np.mean((np.array([r[k][b] for r in rs]) - y) ** 2))
-        print(f"  {'booster':22s} {'n':>5s} {'hltv':>7s} {'+model':>8s} {'+maps':>8s}")
+        print(f"  {'booster':22s} {'n':>5s} {'hltv':>7s} {'+model':>8s} {'+maps':>8s} {'95% range (+maps)':>22s}")
         for i, b in enumerate(bkeys):
             e = {k: tot[k][i] for k in ("hltv", "hltv+model", "hltv+maps")}
-            print(f"  {tm.BOOSTER_LABEL[b]:22s} {sum(1 for r in nov if b in r['hltv']):5d} {e['hltv']:7.4f} {100 * (e['hltv'] - e['hltv+model']) / e['hltv']:+7.1f}% {100 * (e['hltv'] - e['hltv+maps']) / e['hltv']:+7.1f}%")
+            ci = skill_ci(nov, "hltv", "hltv+maps", [b])
+            print(f"  {tm.BOOSTER_LABEL[b]:22s} {sum(1 for r in nov if b in r['hltv']):5d} {e['hltv']:7.4f} {100 * (e['hltv'] - e['hltv+model']) / e['hltv']:+7.1f}% {100 * (e['hltv'] - e['hltv+maps']) / e['hltv']:+7.1f}% {ci_txt(ci):>22s}")
+        print(f"  {'ALL':22s} {'':5s} {'':7s} {'':8s} {'':8s} {ci_txt(skill_ci(nov, 'hltv', 'hltv+maps', bkeys)):>22s}")
         h = np.mean(tot["hltv"])
         print("  mean Brier  " + "  ".join(f"{k} {np.mean(v):.4f} ({100 * (h - np.mean(v)) / h:+.1f}%)" for k, v in tot.items()))
 

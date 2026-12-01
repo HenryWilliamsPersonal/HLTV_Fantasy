@@ -1066,13 +1066,22 @@ def get_map_play_distribution(months: int = 3, vrs_rank: int = 0, vrs_scope: str
     scope = str(vrs_scope or "both").strip().lower()
     direction = str(vrs_dir or "within").strip().lower()
     cutoff = (date.today() - relativedelta(months=months)).isoformat()
-    rows = list_hltv_results(limit=max(1, count_hltv_results()), offset=0)
+    # only the window's rows and the four columns used (the full rows carry
+    # every map's player stats: loading them all took ~0.8 s)
+    conn = event_db_connect()
+    try:
+        rows = [
+            dict(zip(("match_date", "vrs_rank_1", "vrs_rank_2", "maps_json"), r))
+            for r in conn.execute(
+                "SELECT match_date, vrs_rank_1, vrs_rank_2, maps_json FROM hltv_results WHERE match_date >= ?",
+                (cutoff,),
+            )
+        ]
+    finally:
+        conn.close()
     counts: Dict[str, int] = {}
     matches = 0
     for r in rows:
-        md = str(r.get("match_date") or "")
-        if not md or md < cutoff:
-            continue
         if rank_n > 0:
             try:
                 r1 = int(r.get("vrs_rank_1") or 0)

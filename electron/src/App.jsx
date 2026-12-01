@@ -3170,9 +3170,13 @@ function MapsTab({ teams }) {
   const [pieScope, setPieScope] = useState("both");
   const [pieData, setPieData] = useState(null);
   const [pieLoading, setPieLoading] = useState(false);
+  const piePrevRank = useRef(null);
   useEffect(() => {
     let cancelled = false;
-    // Debounce so typing a rank doesn't fire a request per keystroke.
+    // Debounce only while a rank is typed (not on open or a window change),
+    // so typing doesn't fire a request per keystroke.
+    const typing = piePrevRank.current !== null && piePrevRank.current !== pieRank;
+    piePrevRank.current = pieRank;
     const timer = setTimeout(() => {
       setPieLoading(true);
       const rankParams =
@@ -3188,7 +3192,7 @@ function MapsTab({ teams }) {
         .finally(() => {
           if (!cancelled) setPieLoading(false);
         });
-    }, 350);
+    }, typing ? 350 : 0);
     return () => {
       cancelled = true;
       clearTimeout(timer);

@@ -3692,10 +3692,6 @@ button:disabled {
 }
 
 /* Live page */
-.live-list tbody tr { cursor: pointer; }
-.live-list td, .live-list th { vertical-align: middle; }
-.live-list-name { font-family: var(--display); font-stretch: condensed; text-transform: uppercase; font-weight: 700; font-size: 15px; letter-spacing: 0.03em; color: var(--c-f2f5f9); }
-.live-list .pill { font-family: var(--display); font-stretch: condensed; text-transform: uppercase; letter-spacing: 0.05em; font-weight: 700; font-size: 12px; padding: 3px 9px; min-width: 44px; text-align: center; }
 .live-detail-head { display: flex; align-items: center; gap: 14px; }
 .live-detail-title { margin: 0; font-family: var(--display); font-stretch: condensed; text-transform: uppercase; font-weight: 700; font-size: 22px; letter-spacing: 0.03em; color: var(--c-f2f5f9); }
 .live-detail-head .pill { font-family: var(--display); font-stretch: condensed; text-transform: uppercase; letter-spacing: 0.05em; font-weight: 700; font-size: 12px; padding: 3px 9px; }
@@ -4778,21 +4774,17 @@ button:disabled {
 .db-veto-decider td { background: color-mix(in srgb, var(--c-ff6b1a) 7%, transparent); }
 .db-section > .value-table-frame:last-child { margin-bottom: -16px; border-bottom: 0; }
 
-/* Live list: one table, a group row per state (Live / Upcoming / Previous) */
-.live-list col.ll-name { width: 36%; }
-.live-list col.ll-fmt { width: 18%; }
-.live-list col.ll-dates { width: 15%; }
-.live-list col.ll-teams { width: 9%; }
-.live-list col.ll-prog { width: 22%; }
-.live-list th, .live-list td.num { text-align: left; }
-.live-list .db-rate span:first-child { text-align: left; min-width: 46px; }
-.live-list .ll-group-row td { padding-top: 18px; padding-bottom: 8px; background: transparent; cursor: default; border-bottom: 1px solid var(--c-2c3441); }
-.live-list tbody.ll-group:first-of-type .ll-group-row td { padding-top: 14px; }
-.live-list .ll-group-row:hover td { background: transparent; }
-.ll-name-cell { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.ll-name-cell .value-table-name { font-weight: 700; }
-.ll-sub { display: flex; gap: 10px; align-items: baseline; font-size: 12.5px; color: var(--c-8fa3bf); }
+/* Live list: the Events table (events-table) with a group row per state
+   (Live / Upcoming / Previous) across the whole width */
+.events-table.live-list { grid-template-columns: repeat(5, auto); }
+.events-table.live-list .ll-group-row td { grid-column: 1 / -1; padding-top: 18px; padding-bottom: 8px; background: transparent; cursor: default; border-bottom: 1px solid var(--c-2c3441); }
+.events-table.live-list tbody.ll-group:first-of-type .ll-group-row td { padding-top: 12px; }
+.events-table.live-list .ll-group-row:hover td { background: transparent; }
+.events-table.live-list .ll-group-row td:last-child { text-align: left; justify-content: flex-start; }
+.events-table.live-list th:last-child { text-align: right; }
+.events-table.live-list tbody tr.clickable { cursor: pointer; }
+.events-table .et-name.ll-name-cell { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.ll-sub { display: flex; gap: 10px; align-items: baseline; font-size: 12.5px; line-height: 1.3; color: var(--c-8fa3bf); }
 .ll-sub b { color: var(--c-e9edf3); font-variant-numeric: tabular-nums; }
 .ll-sub b.ll-live { color: var(--c-3ee07a); text-transform: uppercase; font-family: var(--display); font-stretch: condensed; letter-spacing: 0.06em; }
-.live-list .et-stage b { font-weight: 600; }
-.live-list .et-stage b { font-family: inherit; font-stretch: normal; text-transform: none; letter-spacing: 0; font-size: 14.5px; color: var(--c-e9edf3); }
+.events-table.live-list .ll-prog-cell .db-rate { justify-content: flex-end; }

@@ -25,6 +25,9 @@ from backend.services import live_pages
 GRACE_DAYS = 1
 PREVIOUS_LIMIT = 12
 DAY = 86400.0
+# matches per group for the formats with a fixed count (GSL: openings,
+# winners', elimination, decider; top-3 GSL has no decider)
+_GROUP_MATCHES = {"gsl4": 5, "gsl4_top3": 4}
 SUMMARY_KEYS = ("event_id", "name", "kind", "label", "group_format", "status", "start_at", "end_at", "played", "total", "team_count", "last_match", "live_count")
 
 
@@ -427,7 +430,9 @@ def _entry(conn: sqlite3.Connection, ev: Dict[str, Any], now: float, fetch_if_mi
         entry["groups"] = _groups_state(matches, [[int(t) for t in g] for g in (results.get("groups") or [])])
         entry["combined_playoffs"] = bool(results.get("combined_playoffs"))
         entry["played"] = sum(g["played"] for g in entry["groups"])
-        entry["total"] = None
+        # group-stage matches (the played count covers the groups only)
+        per_group = _GROUP_MATCHES.get(str(results.get("group_format") or ""))
+        entry["total"] = per_group * len(entry["groups"]) if per_group and entry["groups"] else None
         for g in entry["groups"]:
             stage_by_url.update(g.pop("stage_by_url", {}))
     for m in matches:

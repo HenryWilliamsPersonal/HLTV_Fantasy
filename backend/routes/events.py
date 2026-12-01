@@ -278,6 +278,26 @@ def _backfill_event_names() -> None:
             )
 
 
+def kind_summary(event_id: int) -> Optional[Dict[str, Any]]:
+    """An event's format as last detected, in the shape the Events table's
+    format cell is built from (Events tab, Live list); None when never
+    detected. Never waits on a detection."""
+    k = cached_event_kind(int(event_id))
+    if not k:
+        return None
+    override = get_event_tournament_kind(int(event_id))
+    return {
+        "kind": override or k.get("kind"), "label": k.get("label") if not override or override == k.get("kind") else None,
+        "group_format": k.get("group_format"), "playoff_size": k.get("playoff_size"),
+        "team_count": k.get("team_count"), "start_at": k.get("start_at"), "end_at": k.get("end_at"),
+        "group_variant": k.get("group_variant"), "playoff_byes": k.get("playoff_byes"),
+        "combined_playoffs": k.get("combined_playoffs"), "playoff_third_place": k.get("playoff_third_place"),
+        "swiss_bo_rules": k.get("swiss_bo_rules"), "group_bo_rules": k.get("group_bo_rules"),
+        "playoff_bo_rules": k.get("playoff_bo_rules"), "grand_final_bo": k.get("grand_final_bo"),
+        "stage_scoped": k.get("stage_scoped"),
+    }
+
+
 @router.get("/")
 def list_all_events():
     try:
@@ -294,20 +314,9 @@ def list_all_events():
             row["valuation"] = None
         # the format as last detected (never waits on a detection; the
         # page asks /kind only for an event with none stored yet)
-        k = cached_event_kind(int(row["event_id"]))
+        k = kind_summary(int(row["event_id"]))
         if k:
-            override = get_event_tournament_kind(int(row["event_id"]))
-            row["kind"] = {
-                "kind": override or k.get("kind"), "label": k.get("label") if not override or override == k.get("kind") else None,
-                "group_format": k.get("group_format"), "playoff_size": k.get("playoff_size"),
-                "team_count": k.get("team_count"), "start_at": k.get("start_at"), "end_at": k.get("end_at"),
-                # what the Events table's format tags are built from
-                "group_variant": k.get("group_variant"), "playoff_byes": k.get("playoff_byes"),
-                "combined_playoffs": k.get("combined_playoffs"), "playoff_third_place": k.get("playoff_third_place"),
-                "swiss_bo_rules": k.get("swiss_bo_rules"), "group_bo_rules": k.get("group_bo_rules"),
-                "playoff_bo_rules": k.get("playoff_bo_rules"), "grand_final_bo": k.get("grand_final_bo"),
-                "stage_scoped": k.get("stage_scoped"),
-            }
+            row["kind"] = k
     return {
         "active_event_id": get_active_event_id(),
         "events": rows,

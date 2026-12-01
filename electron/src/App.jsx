@@ -6353,6 +6353,32 @@ const eventStatus = (v) => {
 // The Events table's format: one tag per stage ("GSL groups 2×4 · top 3" →
 // "Playoff 6 · 2 byes") and the best-of rules apart ("Bo3 · final Bo5"),
 // built from the detection's fields; the backend's full label is the tooltip.
+// The format cell of the event tables (Events tab, Live list): the stages
+// in order with their detail, then the series lengths.
+function EventFormatCell({ kind }) {
+  const fmt = eventFormatParts(kind);
+  return (
+    <td className="et-format-cell" title={fmt.full}>
+      {fmt.stages.length ? (
+        <div className="et-fmt">
+          {fmt.stages.map((st, k) => (
+            <React.Fragment key={k}>
+              {k > 0 && <span className="et-arrow">›</span>}
+              <span className="et-stage">
+                <b>{st.name}</b>
+                {st.detail && <span>{st.detail}</span>}
+              </span>
+            </React.Fragment>
+          ))}
+          {fmt.bo && <span className="et-bo">{fmt.bo}</span>}
+        </div>
+      ) : (
+        <span className="muted">…</span>
+      )}
+    </td>
+  );
+}
+
 const eventFormatParts = (k) => {
   const full = (describeEventFormat(k)?.short || "").replace(/^Swiss Swiss\b/, "Swiss");
   if (!k || !k.kind) return { stages: [], bo: "", full };
@@ -6570,21 +6596,14 @@ function LiveTab({ onOpenSettings }) {
     <Section title="Events">
       <div className="db-section">
         <div className="value-table-frame">
-          <table className="value-table db-table live-list">
-            <colgroup>
-              <col className="ll-name" />
-              <col className="ll-fmt" />
-              <col className="ll-dates" />
-              <col className="ll-teams" />
-              <col className="ll-prog" />
-            </colgroup>
+          <table className="value-table events-table live-list">
             <thead>
               <tr>
                 <th>Event</th>
-                <th>Format</th>
                 <th>Dates</th>
-                <th>Teams</th>
-                <th>Matches</th>
+                <th className="num">Teams</th>
+                <th>Format</th>
+                <th className="num">Matches</th>
               </tr>
             </thead>
             {groups.map((g) => (
@@ -6604,8 +6623,8 @@ function LiveTab({ onOpenSettings }) {
                   return (
                     <tr key={ev.event_id} className="clickable" onClick={() => setOpenId(ev.event_id)}>
                       <td>
-                        <div className="ll-name-cell">
-                          <span className="value-table-name">{ev.name}</span>
+                        <div className="et-name ll-name-cell">
+                          <span className="value-table-name" title={ev.name || ""}>{ev.name}</span>
                           {g.key === "live" && (Number(ev.live_count) > 0 || lm) && (
                             <span className="ll-sub">
                               {Number(ev.live_count) > 0 && <b className="ll-live">{ev.live_count} live</b>}
@@ -6618,27 +6637,31 @@ function LiveTab({ onOpenSettings }) {
                           )}
                         </div>
                       </td>
-                      <td>
-                        <span className="et-stage">
-                          <b>{formatOf(ev)}</b>
-                        </span>
-                      </td>
-                      <td className="muted-num">{dateRange(ev.start_at, ev.end_at)}</td>
-                      <td className="num">{ev.team_count}</td>
-                      <td>
-                        {total > 0 ? (
-                          g.key === "live" ? (
-                            <div className="db-rate">
-                              <span>
-                                {played}/{total}
-                              </span>
-                              <span className="so-bar">
-                                <i style={{ width: `${Math.round((played / total) * 100)}%` }} />
-                              </span>
-                            </div>
-                          ) : (
-                            <span className="muted-num">{g.key === "upcoming" ? total : played}</span>
-                          )
+                      <td className="muted-num et-date">{dateRange(ev.start_at, ev.end_at)}</td>
+                      <td className="num et-teams-cell">{ev.team_count}</td>
+                      {ev.format_info ? (
+                        <EventFormatCell kind={ev.format_info} />
+                      ) : (
+                        <td className="et-format-cell">
+                          <span className="et-stage">
+                            <b>{formatOf(ev)}</b>
+                          </span>
+                        </td>
+                      )}
+                      <td className="num ll-prog-cell">
+                        {g.key === "live" && total > 0 ? (
+                          <div className="db-rate">
+                            <span>
+                              {played}/{total}
+                            </span>
+                            <span className="so-bar">
+                              <i style={{ width: `${Math.round((played / total) * 100)}%` }} />
+                            </span>
+                          </div>
+                        ) : g.key === "upcoming" ? (
+                          <span className="muted-num">{total || "-"}</span>
+                        ) : played > 0 ? (
+                          <span className="muted-num">{played}</span>
                         ) : (
                           <span className="muted">-</span>
                         )}
@@ -8934,7 +8957,6 @@ function EventsTab({ refreshData, players, teams = [], onOpenPlayer, onOpenTeam,
                     </thead>
                     <tbody>
                       {sortedEvents.map((ev) => {
-                        const fmt = eventFormatParts(eventKinds[ev.event_id]);
                         const st = eventStatus(ev.valuation);
                         const isActive = (PUBLIC_BUILD ? shownEventId : activeEventId) === ev.event_id;
                         const start = eventStartOf(ev);
@@ -8958,24 +8980,7 @@ function EventsTab({ refreshData, players, teams = [], onOpenPlayer, onOpenTeam,
                             </td>
                             <td className="muted-num et-date">{start ? new Date(start).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : "-"}</td>
                             <td className="num et-teams-cell">{ev.team_count ?? 0}</td>
-                            <td className="et-format-cell" title={fmt.full}>
-                              {fmt.stages.length ? (
-                                <div className="et-fmt">
-                                  {fmt.stages.map((st2, k2) => (
-                                    <React.Fragment key={k2}>
-                                      {k2 > 0 && <span className="et-arrow">›</span>}
-                                      <span className="et-stage">
-                                        <b>{st2.name}</b>
-                                        {st2.detail && <span>{st2.detail}</span>}
-                                      </span>
-                                    </React.Fragment>
-                                  ))}
-                                  {fmt.bo && <span className="et-bo">{fmt.bo}</span>}
-                                </div>
-                              ) : (
-                                <span className="muted">…</span>
-                              )}
-                            </td>
+                            <EventFormatCell kind={eventKinds[ev.event_id]} />
                             <td>
                               <div className="et-actions">
                               {isActive ? (

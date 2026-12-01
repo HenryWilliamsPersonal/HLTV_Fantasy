@@ -14,7 +14,14 @@ _PING_EVERY = 20  # seconds between keep-alive comments (the tunnel cuts silent 
 
 @router.get("/events")
 def get_live_events() -> dict:
-    return {"events": [live_state.summary(e) for e in live_state.live_events()]}
+    from backend.routes.events import kind_summary
+
+    out = []
+    for e in live_state.live_events():
+        row = live_state.summary(e)
+        row["format_info"] = kind_summary(int(e["event_id"]))  # the Events table's format cell
+        out.append(row)
+    return {"events": out}
 
 
 @router.get("/stream")

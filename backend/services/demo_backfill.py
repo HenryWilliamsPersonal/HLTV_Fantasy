@@ -147,6 +147,17 @@ _MAP_FILE = re.compile(r"-m(\d+)-([a-z0-9_]+)\.dem$", re.I)
 _PART = re.compile(r"-p(\d+)\.dem$", re.I)
 
 
+def _demo_map(dem: Path) -> str:
+    """The map name in the demo's header ('de_ancient' -> 'ancient'), '' if unread."""
+    try:
+        from demoparser2 import DemoParser
+
+        name = str(DemoParser(str(dem)).parse_header().get("map_name") or "")
+    except Exception:  # noqa: BLE001 - fall back to the file name
+        return ""
+    return name[3:] if name.startswith("de_") else name
+
+
 def map_files(dems: List[Path]) -> List[List[Path]]:
     """The demo files grouped per map, parts in order: a map recorded in
     several files after a server restart comes as name-p1.dem, name-p2.dem."""
@@ -218,13 +229,15 @@ def process(match: Dict[str, Any]) -> Dict[str, Any]:
         for i_map, parts in enumerate(dems):
             m = _MAP_FILE.search(_PART.sub(".dem", parts[0].name))
             idx = int(m.group(1)) - 1 if m else i_map
-            # the map by its name in the file (m2-dust2), else by position
-            by_name = [i for i, mp in enumerate(maps) if m and _norm(mp.get("map")) == _norm(m.group(2))]
+            # the map the demo itself was played on (file names can be wrong:
+            # 2400608's m2-inferno.dem is Ancient), else the name in the file
+            real = _demo_map(parts[0]) or (m.group(2) if m else "")
+            by_name = [i for i, mp in enumerate(maps) if real and _norm(mp.get("map")) == _norm(real)]
             if by_name:
                 idx = by_name[0]
-            map_name = maps[idx]["map"] if idx < len(maps) else (m.group(2).title() if m else None)
+            map_name = maps[idx]["map"] if idx < len(maps) else (real.title() if real else None)
             raw = load_map([str(d) for d in parts])
-            page = pages.get(_norm(map_name)) or pages.get(_norm(m.group(2)) if m else "")
+            page = pages.get(_norm(map_name)) or pages.get(_norm(real))
             if not page:
                 raise RuntimeError(f"No HLTV stats page for map {map_name} of match {mid}")
             parsed = with_page(raw, page)

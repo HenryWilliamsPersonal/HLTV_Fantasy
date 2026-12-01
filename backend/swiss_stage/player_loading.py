@@ -189,6 +189,11 @@ def load_team_players(team_id: int) -> Dict[int, PlayerState]:
             player_ids = list(override)
 
         players: Dict[int, PlayerState] = {}
+        # inside a bake for an event: the trigger model's rates from the
+        # event's input snapshot (services/trigger_model)
+        from backend.services import trigger_model
+
+        model_rates = trigger_model.event_overrides(event_rosters.current_event_id())
 
         for pid in player_ids:
             if pid is None or pid == 0:
@@ -206,8 +211,11 @@ def load_team_players(team_id: int) -> Dict[int, PlayerState]:
             # rating is NULL for players never enriched by an event import.
             rating = float(d.get("rating") or 0.0)
 
-            boosters_obj = _parse_json(d.get("boosters_json"))
-            roles_obj = _parse_json(d.get("roles_json"))
+            if int(pid) in model_rates:
+                boosters_obj, roles_obj = model_rates[int(pid)]
+            else:
+                boosters_obj = _parse_json(d.get("boosters_json"))
+                roles_obj = _parse_json(d.get("roles_json"))
             # The Leader role's percentages are the team's result odds in the
             # event being valued, when a run has set them (services/leader_role).
             from backend.services import leader_role

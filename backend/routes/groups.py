@@ -2128,10 +2128,38 @@ def _take_input_snapshot(event_id: int, team_ids: List[int]) -> Dict[str, Any]:
         if price is not None:
             out["price"] = int(price)
         players[str(pid)] = out
+    _pin_trigger_rates(event_id, team_ids, players, team_rank_by_id)
     return {
         "players": players,
         "team_ranks": {str(tid): int(rank) for tid, rank in team_rank_by_id.items()},
     }
+
+
+def _event_team_of_player(event_id: int, team_ids: List[int]) -> Dict[int, int]:
+    from backend.swiss_stage.player_loading import load_team_players
+
+    team_of_player: Dict[int, int] = {}
+    with event_rosters.for_event(int(event_id)):
+        for tid in team_ids:
+            roster = event_rosters.roster_for(int(tid))
+            if roster is None:
+                roster = [p for p in (load_team_players(int(tid)) or {})]
+            for pid in roster or []:
+                team_of_player[int(pid)] = int(tid)
+    return team_of_player
+
+
+def _pin_trigger_rates(event_id: int, team_ids: List[int], players: Dict[str, Dict[str, Any]], team_rank_by_id: Dict[int, int]) -> None:
+    """The trigger model's booster / role rates against the event's field on
+    the snapshot rows (HLTV's own stay as hltv_boosters_json / hltv_roles_json;
+    services/trigger_model)."""
+    from backend.services import trigger_model
+
+    rows = {int(pid): row for pid, row in players.items()}
+    try:
+        trigger_model.attach_event_rates(rows, _event_team_of_player(event_id, team_ids), {int(t): team_rank_by_id.get(int(t), 100) for t in team_ids})
+    except Exception:  # noqa: BLE001 - the rows keep HLTV's rates
+        logging.getLogger(__name__).warning("Could not attach the trigger model's rates", exc_info=True)
 
 
 def _event_inputs(event_id: int, team_ids: List[int], refresh: bool = False) -> tuple:
@@ -2140,6 +2168,8 @@ def _event_inputs(event_id: int, team_ids: List[int], refresh: bool = False) -> 
     stored snapshot is reused unchanged — so re-bakes after a nightly rating
     import cannot move a live event's values — unless `refresh` forces new
     inputs. meta = {taken_at, frozen, started, start_at}."""
+    from backend.services import trigger_model
+
     start = event_start_at(event_id)
     started = bool(start) and time.time() >= float(start)
     _INPUT_SNAPSHOT.ensure_table()  # idempotent; the table is new
@@ -2151,12 +2181,14 @@ def _event_inputs(event_id: int, team_ids: List[int], refresh: bool = False) -> 
             # onto the frozen rows (prices, roles, boosters, ranks unchanged)
             _pin_model_ratings(event_id, team_ids, snapshot)
             _INPUT_SNAPSHOT.save(dict(existing.get("payload") or {}), snapshot, key=int(event_id))
+            trigger_model.forget(int(event_id))
         meta = dict((existing.get("payload") or {}))
         meta.update({"frozen": True, "started": True, "start_at": start})
         return snapshot, meta
     snapshot = _take_input_snapshot(event_id, team_ids)
     meta = {"event_id": int(event_id), "taken_at": time.time(), "frozen": started, "started": started, "start_at": start}
     _INPUT_SNAPSHOT.save(meta, snapshot, key=int(event_id))
+    trigger_model.forget(int(event_id))
     return snapshot, meta
 
 
@@ -2165,18 +2197,10 @@ def _pin_model_ratings(event_id: int, team_ids: List[int], snapshot: Dict[str, A
     snapshot's player rows (services/rating_model), with the snapshot's own
     team ranks and the event's rosters."""
     from backend.services import rating_model
-    from backend.swiss_stage.player_loading import load_team_players
 
     rows = {int(pid): row for pid, row in (snapshot.get("players") or {}).items()}
     ranks = {int(t): int(r) for t, r in (snapshot.get("team_ranks") or {}).items()}
-    team_of_player: Dict[int, int] = {}
-    with event_rosters.for_event(int(event_id)):
-        for tid in team_ids:
-            roster = event_rosters.roster_for(int(tid))
-            if roster is None:
-                roster = [p for p in (load_team_players(int(tid)) or {})]
-            for pid in roster or []:
-                team_of_player[int(pid)] = int(tid)
+    team_of_player = _event_team_of_player(event_id, team_ids)
     try:
         rating_model.attach_match_ratings(rows, team_of_player, {int(t): ranks.get(int(t), 100) for t in team_ids})
     except Exception:  # noqa: BLE001 - the rows keep pricing through the curve

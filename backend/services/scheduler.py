@@ -756,6 +756,15 @@ class DataScheduler:
             notes.append(f"rating model {'retrained' if info.get('trained') else 'already current'} ({int(info.get('rows') or 0)} maps)")
         except Exception as exc:  # noqa: BLE001
             notes.append(f"rating model refresh failed: {exc}")
+        # The booster / role trigger model: retrain on tonight's demos and scoreboards.
+        try:
+            from backend.services import trigger_model
+
+            self._set_state(processed=0, total=0, message="Trigger model: refreshing the app model")
+            info = trigger_model.ensure()
+            notes.append(f"trigger model {'retrained' if info.get('trained') else 'already current'} ({int(info.get('rows') or 0)} player-matches)")
+        except Exception as exc:  # noqa: BLE001
+            notes.append(f"trigger model refresh failed: {exc}")
         # The model the simulators use: retrain on everything when the data changed.
         try:
             self._set_state(processed=0, total=0, message="Map model: refreshing the app model")

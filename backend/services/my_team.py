@@ -620,6 +620,9 @@ def _predict_match(player_row: Dict[str, Any], own_tid: int, opp_tid: int, bo: i
     from backend.services.role_assignment import extract_role_scores_for_player
     from backend.services.swiss_booster_assignment import BOOSTER_POINT_VALUE, match_rate
 
+    from backend.services import trigger_model
+
+    player_row = trigger_model.pair_row(player_row, int(own_tid), int(opp_tid), ranks)
     pid = int(player_row["player_id"])
     own_rank, opp_rank = ranks.get(own_tid, 999), ranks.get(opp_tid, 999)
     rating = rating_model.predict(pid, own_rank, opp_rank)
@@ -759,7 +762,7 @@ def team_report(event_id: int, user_key: str) -> Optional[Dict[str, Any]]:
     from backend.data.player_db import get_player
     from backend.data.team_db import get_all_teams
     from backend.routes.groups import _GROUPS_STATE
-    from backend.services import event_rosters, live_pages, live_state
+    from backend.services import event_rosters, live_pages, live_state, trigger_model
 
     eid = int(event_id)
     mine = (my_team_cache.get(user_key, eid) or {}).get("team")
@@ -892,18 +895,20 @@ def team_report(event_id: int, user_key: str) -> Optional[Dict[str, Any]]:
             div = play if play > 0.05 else 1.0
             rating, win, run_boost = float(st.get("rating") or 0.0) / div, float(st.get("win") or 0.0) / div, float(st.get("booster") or 0.0) / div
             p_win = None
+        # the trigger model's rates against this opponent when it is known
+        row_ = trigger_model.pair_row(prow(pid), int(tid), int(opp), ranks) if opp is not None else prow(pid)
         role = 0.0
         if role_index is not None:
             leader = (results.get("leader_odds") or {}).get(str(tid)) if int(role_index) == 3 else None
-            role = float(extract_role_scores_for_player(prow(pid), leader=leader).get(int(role_index), 0.0))
+            role = float(extract_role_scores_for_player(row_, leader=leader).get(int(role_index), 0.0))
         if booster == "run":
             boost = run_boost
         elif booster is None:
             boost = 0.0
         else:
             try:
-                rate = float(json.loads(prow(pid).get("boosters_json") or "{}").get(str(int(booster)), 0.0))
-                boost = BOOSTER_POINT_VALUE * match_rate(rate, int(bo))  # HLTV's rate is per best-of-three
+                rate = float(json.loads(row_.get("boosters_json") or "{}").get(str(int(booster)), 0.0))
+                boost = BOOSTER_POINT_VALUE * match_rate(rate, int(bo))  # the rate is per best-of-three
             except Exception:  # noqa: BLE001
                 boost = 0.0
         return {"rating": rating, "win": win, "role": role, "booster": boost, "total": rating + win + role + boost, "p_win": p_win}

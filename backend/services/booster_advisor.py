@@ -468,6 +468,9 @@ def suggestions(event_id: int, user_key: str, max_age: float = FEED_MAX_AGE) -> 
         rounds = ((stage_teams.get(str(tid)) or {}).get("rounds") or {}) if tid is not None else {}
         return float((rounds.get(stage_key) or {}).get("play") or 0.0)
 
+    from backend.services import trigger_model
+
+    field = sorted({int(t) for t in team_of_player.values()})
     players: List[Dict[str, Any]] = []
     columns: List[Dict[str, Any]] = []  # (player, slot) columns for the solver
     pool = set(free)
@@ -479,6 +482,9 @@ def suggestions(event_id: int, user_key: str, max_age: float = FEED_MAX_AGE) -> 
         tid = team_of_player.get(pid) if pid is not None else None
         row = get_player(pid) if pid is not None else None
         rates = live_rates.get(pid) or (parse_booster_rates((row or {}).get("boosters_json")) if row else {})
+        if tid is not None and pid is not None:
+            # HLTV's rates through the trigger model, against the event's field
+            rates = trigger_model.adjust_rates(pid, int(tid), field, rates)
         um = ((p.get("upcomingMatches") or [None])[0]) or None
         assigned = _booster_obj(um.get("assignedBooster")) if um else None
         match = None

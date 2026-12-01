@@ -1,10 +1,9 @@
 """The trigger model vs HLTV's rates, for every booster and role.
 
-Every target uses the same inputs (trigger_model.INPUTS); each test month is
+Every target uses the same inputs (trigger_model.design); each test month is
 fitted on the months before it.
    a. vs HLTV's rate rebuilt from our data (HLTV's own window, 187 days):
-      every test month, every target; plus the shared inputs alone (str +
-      form) to show what the player's own map / opponent-tier rates add
+      every test month, every target
    b. vs HLTV's PUBLISHED rates (players.boosters_json / roles_json, read in
       the last days of the data): the last test month only, with the model's
       base input swapped for those same published rates -- exactly what the
@@ -26,7 +25,6 @@ from backend.services import trigger_model as tm
 from backend.services.swiss_booster_assignment import match_rate
 
 TEST_MONTHS = [dt.date(2026, m, 1) for m in range(3, 12)]
-SHARED = ("str", "form")
 
 
 def skill_ci(mids, e_base, e_new, n_boot=1000, seed=7):
@@ -72,15 +70,12 @@ def main():
     print(f"rows: {len(dn)} player-matches, {dt.date.fromordinal(int(dn.min()))} – {dt.date.fromordinal(int(dn.max()))}\n")
 
     in_test = dn >= TEST_MONTHS[0].toordinal()
-    P_shared = np.full(A["y"].shape, np.nan); P_model = np.full(A["y"].shape, np.nan)
+    P_model = np.full(A["y"].shape, np.nan)
     for ti in range(tm.NT):
-        P_shared[:, ti] = tm.walk_forward(A, ti, TEST_MONTHS, SHARED)
         P_model[:, ti] = tm.walk_forward(A, ti, TEST_MONTHS)
     span = f"{TEST_MONTHS[0]:%b}–{TEST_MONTHS[-1]:%b %Y}"
-    table(f"a. HLTV rate + {' + '.join(tm.INPUTS)} vs HLTV's rate rebuilt from our data, {span} (Brier, lower is better)",
+    table(f"a. the model vs HLTV's rate rebuilt from our data, {span} (Brier, lower is better)",
           A, A["base"], P_model, in_test)
-    table(f"a2. what the player's own inputs add: HLTV + str + form  vs  HLTV + {' + '.join(tm.INPUTS)}, {span}",
-          A, P_shared, P_model, in_test)
 
     # b. published rates, last test month, model's base swapped to them
     last = TEST_MONTHS[-1].toordinal()

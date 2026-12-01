@@ -125,6 +125,14 @@ async def _lifespan(app: FastAPI):
             rating_model.ensure()
         except Exception:  # noqa: BLE001
             logging.getLogger(__name__).warning("Could not refresh the rating model", exc_info=True)
+        # The booster / role trigger model: reload it, or train it when the
+        # demos or scoreboards changed since it was stored.
+        try:
+            from backend.services import trigger_model
+
+            trigger_model.ensure()
+        except Exception:  # noqa: BLE001
+            logging.getLogger(__name__).warning("Could not refresh the trigger model", exc_info=True)
         # The win-probability model the simulators use: train it when the data
         # or the feature set changed since it was last stored (~25 s).
         try:

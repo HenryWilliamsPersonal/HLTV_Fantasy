@@ -11,9 +11,11 @@ Each target is its own logistic model. Its base input is HLTV's rate:
              player's matches in the 187 days before; the series length via
              match_rate for boosters)
   the app    HLTV's published rate (players.boosters_json / roles_json)
-Every other input group is kept for a target only if it improves that
-target's walk-forward Brier score on months BEFORE the test period
-(forward selection, select_groups); the rest are dropped.
+HLTV's rate is a fixed OFFSET (used as published, never re-weighted); the
+model only learns adjustments on top of it. An input group is kept for a
+target only if it improves that target's walk-forward Brier score on months
+BEFORE the test period (forward selection, select_groups); a target with no
+group kept is HLTV's rate exactly.
 """
 from __future__ import annotations
 
@@ -45,7 +47,9 @@ TARGETS = [b[0] for b in BOOSTERS] + [f"{r[0]}_{t}" for r in ROLES for t in ("ma
 NB = len(BOOSTERS)
 NT = len(TARGETS)
 WINDOW = 187  # days: HLTV's rate window (recovered from its k/n rates)
-CANDIDATES = ("own", "pform", "str", "form", "opp", "map", "pmap", "maplen", "setting")
+# "own" (the player's longer-run rate from our data) is not a candidate: in
+# the app HLTV's published rate is the fuller version of the same figure
+CANDIDATES = ("pform", "str", "form", "opp", "map", "pmap", "maplen", "setting")
 LABEL = {**{b[0]: b[2] for b in BOOSTERS}, **{f"{r[0]}_{t}": f"{r[2]} ({t})" for r in ROLES for t in ("max", "small")}}
 
 
@@ -256,13 +260,18 @@ def build(conn) -> Dict[str, Any]:
     return A
 
 
-def design(A: Dict[str, Any], ti: int, groups, base_override: Optional[np.ndarray] = None) -> np.ndarray:
+def offset(A: Dict[str, Any], ti: int, base_override: Optional[np.ndarray] = None) -> np.ndarray:
+    """HLTV's rate on the logit scale: the model's fixed starting point."""
     base = A["base"][:, ti] if base_override is None else base_override
-    b0 = logit(np.clip(base, 0.01, 0.99))  # HLTV shows 0% / 100% on short histories
-    cols = [b0]
+    return logit(np.clip(base, 0.005, 0.995))
+
+
+def design(A: Dict[str, Any], ti: int, groups, base_override: Optional[np.ndarray] = None) -> np.ndarray:
+    """The adjustment inputs (HLTV's rate itself is the offset, not a column).
+    No groups -> no columns -> the prediction is HLTV's rate exactly."""
+    b0 = offset(A, ti)
     bo = A["bo"]
-    if ti >= NB:  # roles: the series length changes how far a figure strays
-        cols += [(bo == 1).astype(float), (bo == 5).astype(float)]
+    cols = [np.ones(len(bo))] if groups else []  # a shift, only with real inputs
     lg = lambda v: logit(v[:, ti])  # noqa: E731
     g = {
         "own": [lg(A["own"]) - b0],
@@ -277,13 +286,35 @@ def design(A: Dict[str, Any], ti: int, groups, base_override: Optional[np.ndarra
     }
     for name in groups:
         cols += g[name]
-    return np.column_stack(cols)
+    return np.column_stack(cols) if cols else np.zeros((len(bo), 0))
 
 
-def _fit(X, y):
-    from sklearn.linear_model import LogisticRegression
+class OffsetLogit:
+    """Logistic regression with a fixed offset: p = sigmoid(offset + X w),
+    L2 penalty on w (columns standardised). w = 0 gives back the offset."""
 
-    return LogisticRegression(max_iter=3000, C=1.0).fit(X, y)
+    def fit(self, X, y, off, l2: float = 1.0):
+        from scipy.optimize import minimize
+
+        self.mu = X.mean(0) if X.shape[1] else np.zeros(0)
+        self.sd = X.std(0) if X.shape[1] else np.zeros(0)
+        self.sd[self.sd == 0] = 1.0
+        if X.shape[1] and np.all(X[:, 0] == 1):  # keep the shift column as is
+            self.mu[0], self.sd[0] = 0.0, 1.0
+        Z = (X - self.mu) / self.sd
+
+        def f(w):
+            z = off + Z @ w
+            p = 1 / (1 + np.exp(-z))
+            ll = np.sum(np.logaddexp(0, z) - y * z) + 0.5 * l2 * w @ w
+            return ll, Z.T @ (p - y) + l2 * w
+
+        self.w = minimize(f, np.zeros(Z.shape[1]), jac=True, method="L-BFGS-B").x if Z.shape[1] else np.zeros(0)
+        return self
+
+    def predict(self, X, off):
+        z = off + (((X - self.mu) / self.sd) @ self.w if X.shape[1] else 0.0)
+        return 1 / (1 + np.exp(-z))
 
 
 def walk_forward(A, ti: int, groups, months, min_n: int = 8, base_override=None) -> np.ndarray:
@@ -292,7 +323,8 @@ def walk_forward(A, ti: int, groups, months, min_n: int = 8, base_override=None)
 
     dn, y = A["dn"], A["y"][:, ti]
     X = design(A, ti, groups)
-    Xo = design(A, ti, groups, base_override) if base_override is not None else X
+    off = offset(A, ti)
+    off_te = offset(A, ti, base_override) if base_override is not None else off
     out = np.full(len(dn), np.nan)
     ok = ~np.isnan(y) & (A["n"] >= min_n)
     for mo in months:
@@ -300,7 +332,7 @@ def walk_forward(A, ti: int, groups, months, min_n: int = 8, base_override=None)
         tr = ok & (dn < a); te = ok & (dn >= a) & (dn < b)
         if not te.any() or tr.sum() < 300 or len(np.unique(y[tr])) < 2:
             continue
-        out[te] = _fit(X[tr], y[tr]).predict_proba(Xo[te])[:, 1]
+        out[te] = OffsetLogit().fit(X[tr], y[tr], off[tr]).predict(X[te], off_te[te])
     return out
 
 

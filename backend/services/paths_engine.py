@@ -21,10 +21,11 @@ is scored once by the shared match scorer, and numpy over the paths gives
 
 A format supplies: the stage list (labels and the modal's layout hints),
 the paths, the weights, and two rules — how a padded match is valued
-("constant": the player's base rating, +6 and their role per missing match,
-the Swiss rule; "average": the per-match average of the real games played
-so far, the bracket bye rule) and which later stages an elimination at a
-stage is credited to.
+("hltv": HLTV's Swiss rule, the mean of the player's rating and role points
+in the games played so far plus a flat 6; "average": the per-match average of
+the real games played so far, win included, the bracket bye rule;
+"constant": the base rating, +6 and the role per missing match) and which
+later stages an elimination at a stage is credited to.
 """
 from __future__ import annotations
 
@@ -250,13 +251,19 @@ def _player_matrix(sc: Scored, pid: int, sel=None, plan: Optional[Dict[str, Any]
     pads = p.pad[pick].astype(np.float64)  # (m, S)
     pad_comps = np.zeros(comps.shape[:2] + (3,), dtype=np.float64)
     if pads.any():
-        if p.pad_rule == "average":
+        if p.pad_rule in ("average", "hltv"):
             # the per-match average of the real games played before the pad stage
             cum = np.cumsum(comps[:, :, :3], axis=1)
             games = np.cumsum(mask, axis=1).astype(np.float64)
             prev_cum = np.concatenate([np.zeros_like(cum[:, :1]), cum[:, :-1]], axis=1)
             prev_games = np.concatenate([np.zeros_like(games[:, :1]), games[:, :-1]], axis=1)
             avg = prev_cum / np.maximum(prev_games, 1.0)[:, :, None]
+            if p.pad_rule == "hltv":
+                # HLTV's Swiss padding (decoded on ~29,000 items): the mean of
+                # his rating and role points so far, the team part a flat 6
+                # (HLTV truncates the means to whole points; expected values
+                # are kept unrounded)
+                avg[:, :, 1] = _PAD_WIN
             pad_comps = avg * pads[:, :, None]
         else:
             const = np.array([sc.pad_rating[j], _PAD_WIN, float(role_pm) if role_pm is not None else sc.pad_role[j]])

@@ -101,7 +101,7 @@ def swiss_paths(samples, team_ids: List[int], probs_by_series: Dict[int, Any]) -
     return Paths(
         team_ids=list(team_ids), stages=stages, opp=opp, won=won, bo=bo, match_no=match_no, pad=pad, pen=pen,
         elim_stage=elim_stage, advance=qualified, idle_done=idle_done, weight=np.full(n, 1.0 / n, dtype=np.float64),
-        outcome_prob=prob, missed_after=missed, pad_rule="constant", kind="swiss",
+        outcome_prob=prob, missed_after=missed, pad_rule="hltv", kind="swiss",
     )
 
 

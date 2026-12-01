@@ -72,8 +72,27 @@ def compute_map(raw: tuple, trade_phase: int = 0) -> Dict[str, Any]:
     return _compute(deaths, ends, official, freeze, p, trade_phase)
 
 
-def load_map(path: str) -> tuple:
-    """The demo's events, warmup and match-end noise removed (parsed once)."""
+class _PartsParser:
+    """parse_ticks over a map recorded in several files (-p1, -p2, ...):
+    each part's ticks are shifted by its offset in the merged timeline."""
+
+    def __init__(self, parts):
+        self.parts = parts  # [(parser, offset, last merged tick)]
+
+    def parse_ticks(self, fields, ticks):
+        import pandas as pd
+
+        out = []
+        for parser, off, hi in self.parts:
+            mine = [int(t) - off for t in ticks if off <= int(t) <= hi]
+            if mine:
+                df = parser.parse_ticks(fields, ticks=mine)
+                df["tick"] = df["tick"] + off
+                out.append(df)
+        return pd.concat(out, ignore_index=True) if out else pd.DataFrame(columns=["tick", "steamid", *fields])
+
+
+def _load_part(path: str) -> tuple:
     from demoparser2 import DemoParser
 
     p = DemoParser(str(path))
@@ -90,6 +109,35 @@ def load_map(path: str) -> tuple:
     if starts:
         t0 = max(starts)  # round 1's freeze end fires on this same tick
         deaths, ends, official, freeze = (df[df["tick"] >= t0] for df in (deaths, ends, official, freeze))
+    return deaths, ends, official, freeze, p
+
+
+def load_map(path) -> tuple:
+    """The demo's events, warmup and match-end noise removed (parsed once).
+    `path` may list the parts of a map recorded in several files (a server
+    restart mid-map: -p1, -p2, ...); they are joined one after another, so a
+    part that replays rounds is handled like an in-file backup restore."""
+    import pandas as pd
+
+    paths = [path] if isinstance(path, (str, bytes)) or not hasattr(path, "__iter__") else list(path)
+    if len(paths) == 1:
+        deaths, ends, official, freeze, p = _load_part(str(paths[0]))
+    else:
+        frames: List[list] = [[], [], [], []]
+        parts = []
+        off = 0
+        for path_ in paths:
+            *dfs, parser = _load_part(str(path_))
+            last = max([int(df["tick"].max()) for df in dfs if len(df)] or [0])
+            for i, df in enumerate(dfs):
+                df = df.copy()
+                df["tick"] = df["tick"] + off
+                frames[i].append(df)
+            parts.append((parser, off, off + last + TICKRATE))
+            # whole seconds apart, so each part keeps its own trade-window phase
+            off += (last // TICKRATE + 10) * TICKRATE
+        deaths, ends, official, freeze = (pd.concat(f, ignore_index=True) for f in frames)
+        p = _PartsParser(parts)
     # backup restores (a technical issue): total_rounds_played drops back to R,
     # and the rounds played after round R up to the restore are replayed, so
     # HLTV drops them; so does this
@@ -161,8 +209,9 @@ def _compute(deaths, ends, official, freeze, parser, trade_phase: int = 0) -> Di
             sid = str(r.steamid)
             names[sid] = str(r.name)
             rnd = starts.index(int(r.tick)) if int(r.tick) in starts else None
-            if rnd is not None and int(r.team_num) in (2, 3):
-                side[rnd][sid] = int(r.team_num)
+            team = _int(r.team_num)  # None for casters / an empty slot
+            if rnd is not None and team in (2, 3):
+                side[rnd][sid] = team
 
     st: Dict[str, Dict[str, float]] = defaultdict(lambda: defaultdict(float))
     kills_in = defaultdict(lambda: defaultdict(int))
@@ -312,7 +361,8 @@ def _compute(deaths, ends, official, freeze, parser, trade_phase: int = 0) -> Di
             for sid, v in cand.items():
                 if v == best:
                     st[sid]["best_pistol"] = 1
-    return {"rounds": n_rounds, "names": names, "players": {sid: dict(v) for sid, v in st.items() if sid in names}}
+    # casters / coaches in the server never play a round
+    return {"rounds": n_rounds, "names": names, "players": {sid: dict(v) for sid, v in st.items() if sid in names and v}}
 
 
 def _norm_name(s: str) -> str:

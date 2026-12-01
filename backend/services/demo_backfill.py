@@ -144,6 +144,18 @@ def _player_ids(scoreboard: List[Dict[str, Any]], demo_names: Dict[str, str]) ->
 
 
 _MAP_FILE = re.compile(r"-m(\d+)-([a-z0-9_]+)\.dem$", re.I)
+_PART = re.compile(r"-p(\d+)\.dem$", re.I)
+
+
+def map_files(dems: List[Path]) -> List[List[Path]]:
+    """The demo files grouped per map, parts in order: a map recorded in
+    several files after a server restart comes as name-p1.dem, name-p2.dem."""
+    groups: Dict[str, List[Path]] = {}
+    for dem in sorted(dems):
+        key = _PART.sub(".dem", dem.name)
+        groups.setdefault(key, []).append(dem)
+    part = lambda d: int(_PART.search(d.name).group(1)) if _PART.search(d.name) else 0  # noqa: E731
+    return [sorted(groups[k], key=part) for k in sorted(groups)]
 
 
 _STATS_LINK = re.compile(r"/stats/matches/mapstatsid/(\d+)/([a-z0-9-]+)")
@@ -201,17 +213,17 @@ def process(match: Dict[str, Any]) -> Dict[str, Any]:
         maps = json.loads(match.get("maps_json") or "[]")
         boards = json.loads(match.get("map_player_stats_json") or "{}")
         rows = []
-        dems = sorted(folder.glob("*.dem"))
+        dems = map_files(list(folder.glob("*.dem")))
         pages = map_pages(mid, len(dems))
-        for dem in dems:
-            m = _MAP_FILE.search(dem.name)
-            idx = int(m.group(1)) - 1 if m else dems.index(dem)
+        for i_map, parts in enumerate(dems):
+            m = _MAP_FILE.search(_PART.sub(".dem", parts[0].name))
+            idx = int(m.group(1)) - 1 if m else i_map
             # the map by its name in the file (m2-dust2), else by position
             by_name = [i for i, mp in enumerate(maps) if m and _norm(mp.get("map")) == _norm(m.group(2))]
             if by_name:
                 idx = by_name[0]
             map_name = maps[idx]["map"] if idx < len(maps) else (m.group(2).title() if m else None)
-            raw = load_map(str(dem))
+            raw = load_map([str(d) for d in parts])
             page = pages.get(_norm(map_name)) or pages.get(_norm(m.group(2)) if m else "")
             if not page:
                 raise RuntimeError(f"No HLTV stats page for map {map_name} of match {mid}")
@@ -222,7 +234,8 @@ def process(match: Dict[str, Any]) -> Dict[str, Any]:
             for sid, stats in parsed["players"].items():
                 pid = stats.get("hltv_player_id") or ids.get(sid)
                 rows.append((mid, idx, map_name, pid, sid, parsed["names"].get(sid), parsed["rounds"], json.dumps(stats)))
-            dem.unlink(missing_ok=True)
+            for d in parts:
+                d.unlink(missing_ok=True)
         # all-maps Rating 3.0 per player (Stathunter / Noob total, Attacker T,
         # Defender CT), from the match page
         from backend.services import hltv_mapstats

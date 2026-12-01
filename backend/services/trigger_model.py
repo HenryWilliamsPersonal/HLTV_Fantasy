@@ -155,6 +155,7 @@ def build(conn) -> Dict[str, Any]:
     matches = _load_matches(conn)
     pts = {int(r[0]): (r[1], r[2]) for r in conn.execute("SELECT match_id, hltv_points_1, hltv_points_2 FROM hltv_results")}
     demo_mids = {k[0] for k in demo}
+    maps_all = sorted({k[1] for k in demo})
 
     hist_d = defaultdict(list); hist_v = defaultdict(list)  # pid -> dates / match target vectors (base window)
     own = defaultdict(lambda: EW(NT, 180.0))
@@ -246,6 +247,7 @@ def build(conn) -> Dict[str, Any]:
             F["orank"].append(orank); F["srank"].append(_rank_val(m["rank"].get(t)))
             F["opts"].append(float(hpts.get(opp) or 0)); F["spts"].append(float(hpts.get(t) or 0))
             F["sform"].append(float((swy[0] + 2.5) / (sw[0] + 5))); F["oform"].append(float((owy[0] + 2.5) / (ow[0] + 5)))
+            F["mapmix"].append([d["maps"].count(x) / len(d["maps"]) for x in maps_all])  # studies only
             pending.append((pid, y, map_y, d["maps"], tier))
         for pid, y, map_y, maps_, tier in pending:
             w = (~np.isnan(y)).astype(float); y0 = np.nan_to_num(y)

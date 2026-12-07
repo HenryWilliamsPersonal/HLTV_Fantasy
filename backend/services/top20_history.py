@@ -126,6 +126,8 @@ def ensure_schema(conn) -> None:
             kind TEXT, player_id INTEGER, player TEXT, event_id INTEGER, event_slug TEXT, event TEXT,
             hltv_tier INTEGER, team_id INTEGER, team TEXT, rating REAL, rating_version TEXT, year INTEGER,
             PRIMARY KEY (kind, player_id, event_id));
+        CREATE TABLE IF NOT EXISTS top20_year_pages (
+            year INTEGER, page TEXT, rows_json TEXT, read_at REAL, PRIMARY KEY (year, page));
         CREATE TABLE IF NOT EXISTS top20_events (
             event_id INTEGER PRIMARY KEY, slug TEXT, name TEXT, year INTEGER, hltv_tier INTEGER,
             stats_json TEXT, top5_json TEXT, places_json TEXT, read_at REAL, error TEXT);
@@ -151,6 +153,113 @@ def stored_events(conn) -> Dict[int, Dict]:
             d[k[:-5]] = json.loads(d.pop(k) or "[]")
         out[d["event_id"]] = d
     return out
+
+
+def stored_year_pages(conn) -> Dict[int, Dict[str, List[Dict]]]:
+    """year -> page key -> parsed rows."""
+    ensure_schema(conn)
+    out: Dict[int, Dict[str, List[Dict]]] = {}
+    for d in _rows(conn, "SELECT year, page, rows_json FROM top20_year_pages"):
+        out.setdefault(d["year"], {})[d["page"]] = json.loads(d["rows_json"] or "[]")
+    return out
+
+
+# ---------------------------------------------------------------- year pages
+# HLTV's own full-year stat tables, the numbers the committee quotes on the
+# list's player cards: the main table (rating 3.0, round swing, eco swing,
+# net kills) over all matches / big events / against top-20 and top-5 teams,
+# and the attribute leaderboards' 0-100 role scores at big events.
+YEAR_FROM = 2018  # the first published list the model backtests
+_MAIN_PAGES = {
+    "all": "", "big": "&matchType=BigEvents", "top20": "&rankingFilter=Top20",
+    "big_top20": "&matchType=BigEvents&rankingFilter=Top20", "big_top5": "&matchType=BigEvents&rankingFilter=Top5",
+}
+_ATTR_PAGES = ("opening", "closing", "entrying", "sniping", "trading", "grenades")
+
+
+def year_page_urls(year: int) -> Dict[str, str]:
+    q = f"startDate={year}-01-01&endDate={year}-12-31&minMapCount=10"
+    urls = {k: f"/stats/players?{q}{f}" for k, f in _MAIN_PAGES.items()}
+    urls.update({f"attr_{a}": f"/stats/players/{a}?{q}&matchType=BigEvents" for a in _ATTR_PAGES})
+    return urls
+
+
+_YEAR_ROW = re.compile(r"<tr>(.*?)</tr>", re.S)
+
+
+def parse_year_page(page: str) -> List[Dict]:
+    """Rows of a year stats table: player_id, player, maps, every numeric
+    column by its class name (data-sort values), the rating and an
+    attribute page's score."""
+    start = page.find("<table class=\"stats-table")
+    if start < 0:
+        return []
+    table = page[start:page.find("</table>", start)]
+    out = []
+    for row in _YEAR_ROW.finditer(table):
+        r = row.group(1)
+        p = re.search(r'href="/stats/players/(\d+)/[^"]*"[^>]*>([^<]+)</a>', r)
+        if not p:
+            continue
+        d = {"player_id": int(p.group(1)), "player": htmllib.unescape(p.group(2)).strip()}
+        maps = re.search(r'<td class="(?:statsDetail|mapsCol)[^"]*">(\d+)</td>', r)
+        d["maps"] = int(maps.group(1)) if maps else 0
+        for cls, val in re.findall(r'<td class="figureCol (\w+)Col[^"]*" data-sort="(-?[\d.]+)"', r):
+            d[cls] = float(val)
+        rating = re.search(r'<td class="ratingCol[^"]*">([\d.]+)</td>', r)
+        if rating:
+            d["rating"] = float(rating.group(1))
+        score = re.search(r'attribute-score-col[^"]*" data-sort="(-?[\d.]+)"', r)
+        if score:
+            d["score"] = float(score.group(1))
+        out.append(d)
+    return out
+
+
+def _read_year(year: int) -> Dict[str, List[Dict]]:
+    """Every year page in one browser session, three at a time."""
+    from backend.services.hltv_browser import run_hltv_browser_session
+    urls = list(year_page_urls(year).items())
+
+    def session(driver):
+        driver.set_script_timeout(120)
+        out = {}
+        for i in range(0, len(urls), 3):
+            chunk = urls[i:i + 3]
+            backoff = 15.0
+            for attempt in range(4):
+                res = driver.execute_async_script(_FETCH_JS, [u for _, u in chunk]) or []
+                codes = [int((r or {}).get("status") or 0) for r in res]
+                if len(res) == len(chunk) and all(c == 200 for c in codes):
+                    for (k, _), r in zip(chunk, res):
+                        out[k] = parse_year_page(r["text"])
+                    break
+                if any(c == 429 for c in codes) and attempt < 3:
+                    time.sleep(backoff)
+                    backoff *= 2
+                    continue
+                raise RuntimeError(f"year {year} pages HTTP {codes}")
+            time.sleep(PAUSE)
+        return out
+
+    return run_hltv_browser_session("https://www.hltv.org/stats", session, timeout_ms=60000) or {}
+
+
+def _read_year_pages(conn, current_year: int, refresh_current: bool) -> int:
+    have = {r[0] for r in conn.execute("SELECT DISTINCT year FROM top20_year_pages")}
+    n = 0
+    for y in range(YEAR_FROM, current_year + 1):
+        if y in have and not (refresh_current and y == current_year):
+            continue
+        _STATE.update(message=f"{y} year stats")
+        pages = _read_year(y)
+        if not pages.get("all"):
+            raise RuntimeError(f"year {y} main table parsed no rows")
+        with conn:
+            conn.executemany("INSERT OR REPLACE INTO top20_year_pages VALUES (?,?,?,?)",
+                             [(y, k, json.dumps(v), time.time()) for k, v in pages.items()])
+        n += 1
+    return n
 
 
 # ---------------------------------------------------------------- the read
@@ -266,8 +375,15 @@ def read(refresh_awards: bool = True) -> str:
                          json.dumps(top5), json.dumps(places), time.time(), err))
                 read_n += 1
                 _STATE.update(done=read_n)
+        years = 0
+        try:
+            cur = max([a["year"] for a in events.values()] or [time.localtime().tm_year])
+            years = _read_year_pages(conn, cur, refresh_awards)
+        except Exception as exc:  # noqa: BLE001 — the next run reads them again
+            log.warning("Top 20 year stats failed: %s", exc)
         conn.close()
-        note = f"{len(events)} award events, {read_n - failed} read" + (f", {failed} failed" if failed else "")
+        note = (f"{len(events)} award events, {read_n - failed} read" + (f", {failed} failed" if failed else "")
+                + (f", {years} years of stats" if years else ""))
         _STATE.update(message=note)
         log.info("Top 20 history: %s", note)
         return note
@@ -293,6 +409,9 @@ def resume_if_incomplete() -> None:
         missing = conn.execute(
             "SELECT count(DISTINCT a.event_id) FROM top20_awards a LEFT JOIN top20_events e ON e.event_id=a.event_id"
             " AND e.error IS NULL WHERE a.year>=? AND e.event_id IS NULL", (FIRST_YEAR,)).fetchone()[0]
+        years = conn.execute("SELECT count(DISTINCT year) FROM top20_year_pages WHERE year>=?",
+                             (YEAR_FROM,)).fetchone()[0]
+        missing += years < time.localtime().tm_year - YEAR_FROM + 1
     finally:
         conn.close()
     if n_awards == 0 or missing:

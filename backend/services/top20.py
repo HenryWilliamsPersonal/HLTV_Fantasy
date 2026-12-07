@@ -18,6 +18,10 @@ fitted on HLTV's published lists; rankings are sampled with normal noise
 is worth is learned too: its HLTV tier label and its field strength (the
 season success of the teams present). Ratings are taken relative to the
 event's field, which keeps HLTV's rating versions (2.0, 2.1, 3.0) comparable.
+The overall rating is HLTV's own full-year rating against top-20 teams (the
+year stats page the committee quotes): it explained the order better than
+the event-weighted rating built here (held-out likelihood 96.3 -> 90.7 on
+2023-2025).
 
 The entry: sampled rankings are scenarios; the entry is the 20-player order
 with the best chance of a winning total (WIN_SCORE or more), found by local
@@ -55,7 +59,7 @@ LISTS: Dict[int, List[str]] = {
            "Twistzz", "mezii", "Senzu", "XANTARES", "YEKINDAR", "xertioN", "torzsi", "NiKo", "iM", "b1t"],
 }
 
-FEATURES = ("rating", "rating_top", "mvp", "evp", "place", "volume")
+FEATURES = ("rating_year", "rating_top", "mvp", "evp", "place", "volume")
 K_SHRINK, MIN_MAPS, L2 = 25.0, 25, 1.0
 # Recent lists count more: a list's weight halves every RECENCY_HALF_LIFE
 # years before the predicted year (the committee changed in 2023; the
@@ -113,11 +117,28 @@ def _field_mean(rows: List[dict]) -> float:
     return sum(r["rating"] * r["maps"] for r in rows) / w if w else 1.0
 
 
+YEAR_PAGE, YEAR_K = "top20", 30.0
+
+
+def _year_rating(rows: List[dict], pids: List[int]) -> List[float]:
+    """HLTV's year rating vs top-20 teams, shrunk by YEAR_K maps toward the
+    table's mean; a player missing from the table gets its 10th percentile."""
+    rows = [r for r in rows if r.get("rating") is not None and r.get("maps")]
+    if not rows:
+        return [0.0] * len(pids)
+    w = sum(r["maps"] for r in rows)
+    mean = sum(r["rating"] * r["maps"] for r in rows) / w
+    lo = float(np.percentile([r["rating"] for r in rows], 10))
+    by = {r["player_id"]: r for r in rows}
+    return [lo if p not in by else (by[p]["rating"] * by[p]["maps"] + mean * YEAR_K) / (by[p]["maps"] + YEAR_K)
+            for p in pids]
+
+
 def year_features(events: List[dict], awards: List[dict], ew=None, k_shrink=K_SHRINK,
-                  min_maps=MIN_MAPS) -> Tuple[List[int], Dict[int, str], np.ndarray]:
+                  min_maps=MIN_MAPS, year_pages=None) -> Tuple[List[int], Dict[int, str], np.ndarray]:
     """One row per player with min_maps maps at the year's award events.
 
-    rating      event-weighted mean of (player rating - event field mean), by maps
+    rating_year HLTV's full-year rating against top-20 teams (year stats page)
     rating_top  the same from the events' tables against top-5 teams
     mvp / evp   event-weighted award counts
     place       event-weighted placement points (1st 1, 2nd .6, 3-4 .35, 5-8 .12)
@@ -136,7 +157,6 @@ def year_features(events: List[dict], awards: List[dict], ew=None, k_shrink=K_SH
             a = acc[pid]
             a["n"] += r["maps"]
             a["wn"] += w * r["maps"]
-            a["wdev"] += w * r["maps"] * (r["rating"] - mean)
             a["place"] += w * _place_pts(places.get(r.get("team_id")))
         top = ev.get("top5") or []
         tmean = _field_mean(top)
@@ -152,13 +172,16 @@ def year_features(events: List[dict], awards: List[dict], ew=None, k_shrink=K_SH
         if a["n"] < min_maps:
             continue
         pids.append(pid)
-        rows.append([a["wdev"] / (a["wn"] + k_shrink), a["wdev_top"] / (a["wn_top"] + k_shrink),
+        rows.append([0.0, a["wdev_top"] / (a["wn_top"] + k_shrink),
                      a["mvp"], a["evp"], a["place"], math.log1p(a["wn"])])
-    return pids, names, np.array(rows, dtype=float).reshape(-1, len(FEATURES))
+    X = np.array(rows, dtype=float).reshape(-1, len(FEATURES))
+    X[:, 0] = _year_rating((year_pages or {}).get(YEAR_PAGE, []), pids)
+    return pids, names, X
 
 
-def load_history(conn) -> Tuple[Dict[int, List[dict]], Dict[int, List[dict]]]:
-    """year -> award events with their pages; year -> awards."""
+def load_history(conn):
+    """year -> award events with their pages; year -> awards; year -> HLTV
+    year stats pages."""
     from backend.services import top20_history as H
     evs = H.stored_events(conn)
     awards = H.stored_awards(conn)
@@ -167,7 +190,7 @@ def load_history(conn) -> Tuple[Dict[int, List[dict]], Dict[int, List[dict]]]:
         by_year_ev[e["year"]].append(e)
     for a in awards:
         by_year_aw[a["year"]].append(a)
-    return by_year_ev, by_year_aw
+    return by_year_ev, by_year_aw, H.stored_year_pages(conn)
 
 
 def label_order(pids, names, year) -> List[int]:
@@ -334,8 +357,8 @@ def contest_score(entry_names: List[str], actual: List[str]) -> int:
 
 # ---------------------------------------------------------------- prediction
 def _built(conn, ew=None, k_shrink=K_SHRINK, history=None):
-    ev_by_year, aw_by_year = history or load_history(conn)
-    return {y: year_features(ev_by_year[y], aw_by_year[y], ew, k_shrink)
+    ev_by_year, aw_by_year, pages = history or load_history(conn)
+    return {y: year_features(ev_by_year[y], aw_by_year[y], ew, k_shrink, year_pages=pages.get(y))
             for y in sorted(ev_by_year) if ev_by_year[y]}
 
 
@@ -359,8 +382,9 @@ def _fit_on(built, years, target_year=None, half_life=None):
 
 
 def predict(conn, year: int, n_sims: int = 20000, target: int = WIN_SCORE) -> dict:
-    ev_by_year, aw_by_year = load_history(conn)
-    built = _built(conn)
+    history = load_history(conn)
+    ev_by_year, aw_by_year, _ = history
+    built = _built(conn, history=history)
     if year not in built:
         return {"year": year, "missing": True}
     years = train_years(built, year)

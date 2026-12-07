@@ -6927,7 +6927,7 @@ function Top20Tab() {
                 {head("Top 20", "top20", { num: true })}
                 {head("Likely", "likely", { num: true, asc: true })}
                 <th>Position odds</th>
-                {head("Rating", "rating", { num: true })}
+                {head("Rating vs Top 20", "rating_year", { num: true })}
                 {head("vs Top 5", "rating_top", { num: true })}
                 {head("MVP", "mvp", { num: true })}
                 {head("EVP", "evp", { num: true })}
@@ -6950,7 +6950,7 @@ function Top20Tab() {
                   <td>
                     <Top20Strip odds={p.p_pos} pick={pickOf[p.player_id]} />
                   </td>
-                  <td className="num">{dev(p.features.rating)}</td>
+                  <td className="num">{p.features.rating_year.toFixed(2)}</td>
                   <td className="num">{dev(p.features.rating_top)}</td>
                   <td className="num">{p.awards?.mvp || <span className="muted">0</span>}</td>
                   <td className="num">{p.awards?.evp || <span className="muted">0</span>}</td>

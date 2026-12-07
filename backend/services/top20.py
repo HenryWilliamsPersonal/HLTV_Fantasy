@@ -62,6 +62,11 @@ K_SHRINK, MIN_MAPS, L2 = 25.0, 25, 1.0
 # left-out-year likelihood improved 268 -> 251 at 1.5 years; 2, 3 and 5
 # years were in between).
 RECENCY_HALF_LIFE = 1.5
+# The current committee's lists (2023 on) are fitted on their own, with
+# equal weight: leaving each of 2023-2025 out and fitting on the other two
+# scored 48.3 a year against 45.3 for all lists weighted by recency (2025:
+# 65 vs 48), and its left-out likelihood was better (96.3 vs 100.3).
+COMMITTEE_FROM = 2023
 
 # What an event is worth: weight = exp(t1 * Major + t3 * HLTV tier 3 +
 # field * (field strength - 1)), field strength = the season success of the
@@ -335,11 +340,15 @@ def _built(conn, ew=None, k_shrink=K_SHRINK, history=None):
 
 
 def train_years(built, year) -> List[int]:
-    return [y for y in sorted(LISTS) if y != year and y in built and len(label_order(*built[y][:2], y)) >= 15]
+    years = [y for y in sorted(LISTS) if y != year and y in built and len(label_order(*built[y][:2], y)) >= 15]
+    if year >= COMMITTEE_FROM:
+        years = [y for y in years if y >= COMMITTEE_FROM]
+    return years
 
 
 def _fit_on(built, years, target_year=None, half_life=None):
-    half_life = RECENCY_HALF_LIFE if half_life is None else half_life
+    if half_life is None:
+        half_life = 0 if target_year and target_year >= COMMITTEE_FROM else RECENCY_HALF_LIFE
     _, ref = standardize(np.vstack([built[y][2] for y in years]))
     data = []
     for y in years:

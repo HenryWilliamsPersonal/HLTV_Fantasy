@@ -13,8 +13,11 @@ each year's award events (services/top20_history: HLTV's award lists, each
 event's player table, its table against top-5 teams and its placements)
 every player gets a handful of event-weighted numbers, and a
 Plackett-Luce ranking model (score + Gumbel noise = a sampled ranking) is
-fitted on HLTV's published lists. Ratings are taken relative to the event's
-field, which keeps HLTV's rating versions (2.0, 2.1, 3.0) comparable.
+fitted on HLTV's published lists; rankings are sampled with normal noise
+(lighter tails than the Gumbel, which over-rated long shots). What an event
+is worth is learned too: its HLTV tier label and its field strength (the
+season success of the teams present). Ratings are taken relative to the
+event's field, which keeps HLTV's rating versions (2.0, 2.1, 3.0) comparable.
 
 The entry: sampled rankings are scenarios; the entry is the 20-player order
 with the best chance of a winning total (WIN_SCORE or more), found by local
@@ -53,9 +56,40 @@ LISTS: Dict[int, List[str]] = {
 }
 
 FEATURES = ("rating", "rating_top", "mvp", "evp", "place", "volume")
-# chosen by leave-one-year-out fit over 2018-2025 (see evaluate())
-TIER_W = {1: 2.0, 2: 1.2, 3: 0.6}
 K_SHRINK, MIN_MAPS, L2 = 25.0, 25, 1.0
+
+# What an event is worth: weight = exp(t1 * Major + t3 * HLTV tier 3 +
+# field * (field strength - 1)), field strength = the season success of the
+# eight strongest teams present (placement points at the year's other award
+# events) over the year's strongest field. Fitted on the published lists by
+# fit_event_weights(); the values below are its result over 2018-2025.
+EVENT_W = {"t1": 0.296, "t3": -0.33, "field": 1.367}
+
+
+def event_strength(events: List[dict]) -> Dict[int, float]:
+    """event id -> field strength in [0, 1] within its year."""
+    q = defaultdict(float)
+    for e in events:
+        for p in e.get("places") or []:
+            q[p["team_id"]] += _place_pts(p["place"])
+    raw = {}
+    for e in events:
+        own = {p["team_id"]: _place_pts(p["place"]) for p in e.get("places") or []}
+        vals = sorted((q[t] - own[t] for t in own), reverse=True)[:8]
+        raw[e["event_id"]] = sum(vals) / 8.0
+    top = max(raw.values()) if raw else 1.0
+    return {k: v / top if top > 0 else 0.0 for k, v in raw.items()}
+
+
+def event_weights(events: List[dict], ew=None) -> Dict[int, float]:
+    ew = ew or EVENT_W
+    st = event_strength(events)
+    out = {}
+    for e in events:
+        tier = int(e.get("hltv_tier") or 3)
+        out[e["event_id"]] = math.exp(ew["t1"] * (tier == 1) + ew["t3"] * (tier == 3)
+                                      + ew["field"] * (st.get(e["event_id"], 0.0) - 1.0))
+    return out
 
 
 def _place_pts(place: Optional[float]) -> float:
@@ -69,7 +103,7 @@ def _field_mean(rows: List[dict]) -> float:
     return sum(r["rating"] * r["maps"] for r in rows) / w if w else 1.0
 
 
-def year_features(events: List[dict], awards: List[dict], tier_w=None, k_shrink=K_SHRINK,
+def year_features(events: List[dict], awards: List[dict], ew=None, k_shrink=K_SHRINK,
                   min_maps=MIN_MAPS) -> Tuple[List[int], Dict[int, str], np.ndarray]:
     """One row per player with min_maps maps at the year's award events.
 
@@ -79,11 +113,11 @@ def year_features(events: List[dict], awards: List[dict], tier_w=None, k_shrink=
     place       event-weighted placement points (1st 1, 2nd .6, 3-4 .35, 5-8 .12)
     volume      log of the event-weighted map count
     """
-    tier_w = tier_w or TIER_W
+    wts = event_weights(events, ew)
     acc = defaultdict(lambda: defaultdict(float))
     names: Dict[int, str] = {}
     for ev in events:
-        w = tier_w.get(int(ev["hltv_tier"] or 3), 0.6)
+        w = wts[ev["event_id"]]
         places = {p["team_id"]: p["place"] for p in ev.get("places") or []}
         mean = _field_mean(ev["stats"])
         for r in ev["stats"]:
@@ -100,10 +134,9 @@ def year_features(events: List[dict], awards: List[dict], tier_w=None, k_shrink=
             a = acc[r["player_id"]]
             a["wn_top"] += w * r["maps"]
             a["wdev_top"] += w * r["maps"] * (r["rating"] - tmean)
-    tier_of = {ev["event_id"]: int(ev["hltv_tier"] or 3) for ev in events}
     for aw in awards:
-        if aw["event_id"] in tier_of:
-            acc[aw["player_id"]][aw["kind"]] += tier_w.get(tier_of[aw["event_id"]], 0.6)
+        if aw["event_id"] in wts:
+            acc[aw["player_id"]][aw["kind"]] += wts[aw["event_id"]]
     pids, rows = [], []
     for pid, a in acc.items():
         if a["n"] < min_maps:
@@ -172,16 +205,22 @@ def standardize(X, ref=None):
     return (X - mu) / sd, (mu, sd)
 
 
+# Sampling noise: normal with the Gumbel's spread (pi / sqrt 6). The
+# Plackett-Luce fit's Gumbel tail gave weak players too much of the list: in
+# the left-out years 143 player-years at ~2% each for the top 20 and none
+# made it; normal noise scored the real positions better.
+NOISE_SD = math.pi / math.sqrt(6)
+
+
 def sample_positions(scores, n_sims=20000, seed=0) -> np.ndarray:
     """Sampled rankings: pos[s, i] = player i's place in scenario s (1-based;
-    SIZE+1 for everyone outside the list). Gumbel-perturbed scores sample the
-    Plackett-Luce model exactly."""
+    SIZE+1 for everyone outside the list): scores plus normal noise."""
     rng = np.random.default_rng(seed)
     n = len(scores)
     pos = np.full((n_sims, n), SIZE + 1, dtype=np.int16)
     for a in range(0, n_sims, 2000):
         b = min(n_sims, a + 2000)
-        g = scores[None, :] + rng.gumbel(size=(b - a, n))
+        g = scores[None, :] + NOISE_SD * rng.standard_normal((b - a, n))
         top = np.argsort(-g, axis=1)[:, :SIZE]
         rows = np.arange(b - a)[:, None]
         pos[a:b][rows, top] = np.arange(1, SIZE + 1, dtype=np.int16)[None, :]
@@ -282,9 +321,9 @@ def contest_score(entry_names: List[str], actual: List[str]) -> int:
 
 
 # ---------------------------------------------------------------- prediction
-def _built(conn, tier_w=None, k_shrink=K_SHRINK):
-    ev_by_year, aw_by_year = load_history(conn)
-    return {y: year_features(ev_by_year[y], aw_by_year[y], tier_w, k_shrink)
+def _built(conn, ew=None, k_shrink=K_SHRINK, history=None):
+    ev_by_year, aw_by_year = history or load_history(conn)
+    return {y: year_features(ev_by_year[y], aw_by_year[y], ew, k_shrink)
             for y in sorted(ev_by_year) if ev_by_year[y]}
 
 
@@ -344,10 +383,36 @@ def predict(conn, year: int, n_sims: int = 20000, target: int = WIN_SCORE) -> di
     }
 
 
-def evaluate(conn, tier_w=None, k_shrink=K_SHRINK, n_sims=10000, target=WIN_SCORE, with_win=True) -> dict:
+def fit_event_weights(history, years, start=None) -> Dict[str, float]:
+    """The event-weight parameters with the best Plackett-Luce fit of the
+    given years' lists (the score weights refitted for every candidate)."""
+    from scipy.optimize import minimize
+    keys = ("t1", "t3", "field")
+
+    def nll(v):
+        ew = dict(zip(keys, v))
+        built = _built(None, ew, history=history)
+        beta, ref = _fit_on(built, years)
+        tot = 0.0
+        for y in years:
+            pids, names, X = built[y]
+            tot += _pl_negloglik(beta, standardize(X, ref)[0], label_order(pids, names, y))[0]
+        return tot + 0.5 * float(np.dot(v, v))  # keeps the weights near flat without evidence
+
+    x0 = np.array([(start or EVENT_W)[k] for k in keys], dtype=float)
+    simplex = np.vstack([x0] + [x0 + 0.5 * np.eye(len(keys))[i] for i in range(len(keys))])
+    res = minimize(nll, x0, method="Nelder-Mead",
+                   options={"initial_simplex": simplex, "xatol": 0.02, "fatol": 0.05, "maxiter": 300})
+    return dict(zip(keys, [round(float(x), 3) for x in res.x]))
+
+
+def evaluate(conn, ew=None, k_shrink=K_SHRINK, n_sims=10000, target=WIN_SCORE, with_win=True,
+             learn_weights=False) -> dict:
     """Leave one year out over the published lists: fit on the others,
-    score that year's entries against its real list."""
-    built = _built(conn, tier_w, k_shrink)
+    score that year's entries against its real list. learn_weights refits
+    the event weights on the other years too (nested)."""
+    history = load_history(conn)
+    built = _built(conn, ew, k_shrink, history=history)
     out = {}
     for y in sorted(LISTS):
         if y not in built:
@@ -355,6 +420,9 @@ def evaluate(conn, tier_w=None, k_shrink=K_SHRINK, n_sims=10000, target=WIN_SCOR
         years = train_years(built, y)
         if not years:
             continue
+        if learn_weights:
+            ew_y = fit_event_weights(history, years, ew)
+            built = _built(conn, ew_y, k_shrink, history=history)
         beta, ref = _fit_on(built, years)
         pids, names, X = built[y]
         Z = standardize(X, ref)[0]

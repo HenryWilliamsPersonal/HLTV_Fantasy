@@ -6717,6 +6717,7 @@ function Top20Tab() {
       .catch((e) => setError(String(e?.message || e)));
   }, []);
   const pct = (v) => (v == null ? "-" : `${v >= 0.995 ? 100 : v < 0.005 && v > 0 ? "<1" : Math.round(100 * v)}%`);
+  const pctFine = (v) => (v == null ? "-" : v > 0 && v < 0.001 ? "<0.1%" : `${(100 * v).toFixed(v < 0.1 ? 1 : 0)}%`);
   const dev = (v) => (v == null ? "-" : `${v > 0 ? "+" : ""}${Number(v).toFixed(3)}`);
   const players = data?.players || [];
   const pickOf = useMemo(() => {
@@ -6780,6 +6781,8 @@ function Top20Tab() {
                 <div className="breakdown-id-name">Best entry</div>
                 <div className="breakdown-id-meta">
                   <span>Fitted on {(data.trained_on || []).join(" · ")}</span>
+                  <span className="breakdown-id-sep">·</span>
+                  <span>{data.events} events</span>
                 </div>
               </div>
             </div>
@@ -6792,9 +6795,13 @@ function Top20Tab() {
                 <div className="breakdown-stat-value">{near.toFixed(1)}</div>
                 <div className="breakdown-stat-label">Within 2</div>
               </div>
-              <div className="breakdown-stat total">
-                <div className="breakdown-stat-value">{data.expected_points.toFixed(1)}</div>
+              <div className="breakdown-stat">
+                <div className="breakdown-stat-value">{data.entry_stats.expected.toFixed(1)}</div>
                 <div className="breakdown-stat-label">Expected pts</div>
+              </div>
+              <div className="breakdown-stat total">
+                <div className="breakdown-stat-value">{pctFine(data.entry_stats.p_target)}</div>
+                <div className="breakdown-stat-label">{data.target}+ pts</div>
               </div>
             </div>
           </div>
@@ -6849,7 +6856,6 @@ function Top20Tab() {
                 <th>Position odds</th>
                 {head("Rating", "rating", { num: true })}
                 {head("vs Top 5", "rating_top", { num: true })}
-                {head("Deep runs", "rating_deep", { num: true })}
                 {head("MVP", "mvp", { num: true })}
                 {head("EVP", "evp", { num: true })}
                 {head("Placings", "place", { num: true })}
@@ -6873,9 +6879,8 @@ function Top20Tab() {
                   </td>
                   <td className="num">{dev(p.features.rating)}</td>
                   <td className="num">{dev(p.features.rating_top)}</td>
-                  <td className="num">{dev(p.features.rating_deep)}</td>
-                  <td className="num">{p.features.mvp.toFixed(1)}</td>
-                  <td className="num">{p.features.evp.toFixed(1)}</td>
+                  <td className="num">{p.awards?.mvp || <span className="muted">0</span>}</td>
+                  <td className="num">{p.awards?.evp || <span className="muted">0</span>}</td>
                   <td className="num">{p.features.place.toFixed(1)}</td>
                   <td className="num">
                     <strong>{p.score.toFixed(2)}</strong>
@@ -11040,6 +11045,7 @@ function SchedulingTab({ players, refresh }) {
     valuations: "Event valuations",
     hltv_session: "HLTV login",
     backup: "Backup",
+    top20: "Top 20 history",
     ratings: "Top-X ratings",
   };
   const TASK_SUB = {

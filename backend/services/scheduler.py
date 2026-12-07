@@ -397,6 +397,7 @@ class DataScheduler:
             ("season", lambda: self._refresh_season(trigger)),
             ("field", lambda: self._start_field_reads(trigger)),
             ("demos", lambda: self._start_demo_backfill(trigger)),
+            ("top20", lambda: self._start_top20_history(trigger)),
             ("hltv_session", lambda: self._check_hltv_session(trigger)),
             ("backup", lambda: self._run_backup(trigger)),
         ]
@@ -419,7 +420,7 @@ class DataScheduler:
             return
         task = str(pending.get("task") or "")
         order = self._enabled_tasks(cfg)
-        tail = ["valuations", "season", "field", "demos", "hltv_session", "backup"]
+        tail = ["valuations", "season", "field", "demos", "top20", "hltv_session", "backup"]
         if task in order:
             logger.info("Resuming the interrupted %s batch from task %s", pending.get("trigger"), task)
             self._run_batch(order[order.index(task):], "resume", cfg)
@@ -464,6 +465,18 @@ class DataScheduler:
         except Exception as exc:  # noqa: BLE001
             schedule_db.finish_run(run_id, "error", f"field read not started: {exc}")
             logger.exception("Field read start failed")
+
+    def _start_top20_history(self, trigger: str) -> None:
+        """The award lists and any new award event's pages for the Top 20
+        model (services/top20_history); runs on in the background."""
+        from backend.services import top20_history
+
+        run_id = schedule_db.start_run("top20", trigger)
+        try:
+            schedule_db.finish_run(run_id, "success", top20_history.start())
+        except Exception as exc:  # noqa: BLE001
+            schedule_db.finish_run(run_id, "error", f"Top 20 history read not started: {exc}")
+            logger.exception("Top 20 history start failed")
 
     def _start_demo_backfill(self, trigger: str) -> None:
         """Start the night's demo back-fill (services/demo_backfill: per-map

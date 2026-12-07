@@ -142,6 +142,14 @@ async def _lifespan(app: FastAPI):
         except Exception:  # noqa: BLE001
             logging.getLogger(__name__).warning("Could not refresh the app map model", exc_info=True)
         events.warm_kind_cache()  # ~1 s; needed by the first Tournament open
+        # The Top 20 model's award + event history: finish a read a restart
+        # interrupted (the nightly batch adds new award events).
+        try:
+            from backend.services import top20_history
+
+            top20_history.resume_if_incomplete()
+        except Exception:  # noqa: BLE001
+            logging.getLogger(__name__).warning("Could not resume the Top 20 history read", exc_info=True)
         try:
             roster_scores.migrate_stored_roster_sets()  # one-off per stored roster set (see the module)
         except Exception:  # noqa: BLE001

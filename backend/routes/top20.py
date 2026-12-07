@@ -15,15 +15,15 @@ _CACHE: dict = {}  # year -> (signature, result)
 
 
 def _signature(conn, year: int):
+    from backend.services import top20_history
+    top20_history.ensure_schema(conn)
     return conn.execute(
-        "SELECT count(*), max(imported_at) FROM hltv_results WHERE substr(match_date,1,4)=?",
-        (str(year),)).fetchone()
+        "SELECT (SELECT count(*) FROM top20_awards), (SELECT count(*) FROM top20_events),"
+        " (SELECT max(read_at) FROM top20_events)").fetchone()
 
 
 @router.get("/{year}")
 def prediction(year: int):
-    if year not in top20.EVENT_TIERS:
-        raise HTTPException(status_code=404, detail="No event tiers for that year")
     with _LOCK:
         conn = connect()
         try:
@@ -34,6 +34,8 @@ def prediction(year: int):
             result = top20.predict(conn, year)
         finally:
             conn.close()
+        if result.get("missing"):
+            raise HTTPException(status_code=404, detail=f"No award events read for {year} yet")
         result["actual"] = top20.LISTS.get(year)
         _CACHE[year] = (sig, result)
         return result

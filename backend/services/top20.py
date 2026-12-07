@@ -57,6 +57,11 @@ LISTS: Dict[int, List[str]] = {
 
 FEATURES = ("rating", "rating_top", "mvp", "evp", "place", "volume")
 K_SHRINK, MIN_MAPS, L2 = 25.0, 25, 1.0
+# Recent lists count more: a list's weight halves every RECENCY_HALF_LIFE
+# years before the predicted year (the committee changed in 2023; the
+# left-out-year likelihood improved 268 -> 251 at 1.5 years; 2, 3 and 5
+# years were in between).
+RECENCY_HALF_LIFE = 1.5
 
 # What an event is worth: weight = exp(t1 * Major + t3 * HLTV tier 3 +
 # field * (field strength - 1)), field strength = the season success of the
@@ -185,16 +190,18 @@ def _pl_negloglik(beta, Z, order):
     return nll, grad
 
 
-def fit(years_data, l2=L2):
-    """years_data: [(Z standardized, order)]. Returns the score weights."""
+def fit(years_data, l2=L2, year_w=None):
+    """years_data: [(Z standardized, order)], year_w: a weight per year.
+    Returns the score weights."""
     from scipy.optimize import minimize
     k = years_data[0][0].shape[1]
+    year_w = year_w or [1.0] * len(years_data)
 
     def f(b):
         tot, g = 0.0, np.zeros(k)
-        for Z, order in years_data:
+        for (Z, order), w in zip(years_data, year_w):
             a, ga = _pl_negloglik(b, Z, order)
-            tot, g = tot + a, g + ga
+            tot, g = tot + w * a, g + w * ga
         return tot + l2 * b @ b, g + 2 * l2 * b
 
     return minimize(f, np.zeros(k), jac=True, method="L-BFGS-B").x
@@ -331,13 +338,15 @@ def train_years(built, year) -> List[int]:
     return [y for y in sorted(LISTS) if y != year and y in built and len(label_order(*built[y][:2], y)) >= 15]
 
 
-def _fit_on(built, years):
+def _fit_on(built, years, target_year=None, half_life=None):
+    half_life = RECENCY_HALF_LIFE if half_life is None else half_life
     _, ref = standardize(np.vstack([built[y][2] for y in years]))
     data = []
     for y in years:
         pids, names, X = built[y]
         data.append((standardize(X, ref)[0], label_order(pids, names, y)))
-    return fit(data), ref
+    w = [0.5 ** (abs(target_year - y) / half_life) if target_year and half_life else 1.0 for y in years]
+    return fit(data, year_w=w), ref
 
 
 def predict(conn, year: int, n_sims: int = 20000, target: int = WIN_SCORE) -> dict:
@@ -346,7 +355,7 @@ def predict(conn, year: int, n_sims: int = 20000, target: int = WIN_SCORE) -> di
     if year not in built:
         return {"year": year, "missing": True}
     years = train_years(built, year)
-    beta, ref = _fit_on(built, years)
+    beta, ref = _fit_on(built, years, year)
     pids, names, X = built[year]
     s = standardize(X, ref)[0] @ beta
     pos = sample_positions(s, n_sims)
@@ -432,7 +441,7 @@ def fit_event_weights(history, years, start=None) -> Dict[str, float]:
 
 
 def evaluate(conn, ew=None, k_shrink=K_SHRINK, n_sims=10000, target=WIN_SCORE, with_win=True,
-             learn_weights=False) -> dict:
+             learn_weights=False, half_life=None) -> dict:
     """Leave one year out over the published lists: fit on the others,
     score that year's entries against its real list. learn_weights refits
     the event weights on the other years too (nested)."""
@@ -448,7 +457,7 @@ def evaluate(conn, ew=None, k_shrink=K_SHRINK, n_sims=10000, target=WIN_SCORE, w
         if learn_weights:
             ew_y = fit_event_weights(history, years, ew)
             built = _built(conn, ew_y, k_shrink, history=history)
-        beta, ref = _fit_on(built, years)
+        beta, ref = _fit_on(built, years, y, half_life)
         pids, names, X = built[y]
         Z = standardize(X, ref)[0]
         s = Z @ beta

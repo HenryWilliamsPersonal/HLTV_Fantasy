@@ -22,6 +22,7 @@ from backend.data.schedule_db import ensure_schedule_schema
 from backend.services.scheduler import scheduler
 from backend.services.public_access import PublicAccessMiddleware, admin_token
 from backend.routes import auth as auth_routes
+from backend.routes import top20 as top20_routes
 from backend.data.auth_db import ensure_auth_schema
 from backend.services import booster_advisor, live_watch, roster_scores
 
@@ -53,6 +54,7 @@ ROUTERS = (
     (live.router, "/live", "live"),
     (my_team.router, "/my-team", "my-team"),
     (auth_routes.router, "/auth", "auth"),
+    (top20_routes.router, "/top20", "top20"),
 )
 
 

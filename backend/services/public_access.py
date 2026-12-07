@@ -64,6 +64,7 @@ PUBLIC_ROUTES: List[Tuple[str, str]] = [
     ("GET", r"/live/events/\d+/teams"),
     ("GET", r"/live/events/\d+/field"),
     ("GET", r"/live/stream"),
+    ("GET", r"/top20/\d+"),
     # My Team: each signed-in user's own HLTV account (routes require a user)
     ("GET", r"/my-team(/.*)?"),
     ("POST", r"/my-team/session"),

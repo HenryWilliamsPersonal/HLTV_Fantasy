@@ -466,11 +466,12 @@ const ALL_TABS = [
   { key: "tournament", label: "Tournament" },
   { key: "live", label: "Live" },
   { key: "season", label: "Season" },
+  { key: "top20", label: "Top 20" },
   { key: "scheduling", label: "Scheduling" },
   { key: "users", label: "Users" },
   { key: "settings", label: "Settings" },
 ];
-const PUBLIC_TAB_KEYS = ["view", "events", "tournament", "live", "season", "settings"];
+const PUBLIC_TAB_KEYS = ["view", "events", "tournament", "live", "season", "top20", "settings"];
 const visibleTabs = () => (PUBLIC_BUILD ? ALL_TABS.filter((t) => PUBLIC_TAB_KEYS.includes(t.key)) : ALL_TABS);
 const NOT_PUBLISHED = "Valuations for this event have not been published yet.";
 
@@ -6686,6 +6687,209 @@ function LiveTab({ onOpenSettings }) {
 // the season-points table (services/fantasy_season: stored per user,
 // refreshed by the nightly batch after each event and when opened stale).
 const SEASON_STAND_PAGE = 50;
+const TOP20_YEAR = 2026;
+
+// Position odds 1-20 as a strip of cells, shaded on one scale for every row
+// (full colour at 50%); `pick` rings the entry's slot.
+function Top20Strip({ odds, pick }) {
+  return (
+    <span className="t20-strip">
+      {odds.map((p, i) => (
+        <span
+          key={i}
+          className={`t20-cell${pick === i + 1 ? " pick" : ""}`}
+          style={{ "--a": p <= 0 ? 0 : 0.08 + 0.92 * Math.min(1, Math.sqrt(p / 0.5)) }}
+          title={`#${i + 1}: ${(100 * p).toFixed(1)}%`}
+        />
+      ))}
+    </span>
+  );
+}
+
+function Top20Tab() {
+  const [data, setData] = useState(null);
+  const [error, setError] = useState("");
+  const [sortBy, setSortBy] = useState("score_desc");
+  useEffect(() => {
+    api
+      .get(`/top20/${TOP20_YEAR}`, 60000)
+      .then((d) => setData(d))
+      .catch((e) => setError(String(e?.message || e)));
+  }, []);
+  const pct = (v) => (v == null ? "-" : `${v >= 0.995 ? 100 : v < 0.005 && v > 0 ? "<1" : Math.round(100 * v)}%`);
+  const dev = (v) => (v == null ? "-" : `${v > 0 ? "+" : ""}${Number(v).toFixed(3)}`);
+  const players = data?.players || [];
+  const pickOf = useMemo(() => {
+    const m = {};
+    (data?.entry || []).forEach((e) => (m[e.player_id] = e.position));
+    return m;
+  }, [data]);
+  const likely = (p) => p.p_pos.reduce((b, v, i, a) => (v > a[b] ? i : b), 0) + 1;
+  const sorted = useMemo(() => {
+    const [key, dir] = sortBy.split(/_(?=asc$|desc$)/);
+    const sign = dir === "asc" ? 1 : -1;
+    const val = (p) => {
+      switch (key) {
+        case "player":
+          return (p.name || "").toLowerCase();
+        case "top20":
+          return p.p_top20;
+        case "likely":
+          return likely(p);
+        case "pick":
+          return pickOf[p.player_id] || 99;
+        default:
+          return key in (p.features || {}) ? p.features[key] : p.score;
+      }
+    };
+    return [...players].sort((a, b) => {
+      const va = val(a);
+      const vb = val(b);
+      const c = typeof va === "string" ? va.localeCompare(vb) : va - vb;
+      return c !== 0 ? c * sign : b.score - a.score;
+    });
+  }, [players, sortBy, pickOf]);
+  const head = (label, key, opts = {}) => (
+    <SortHeader
+      sortValue={sortBy}
+      asc={`${key}_asc`}
+      desc={`${key}_desc`}
+      defaultDirection={opts.asc ? "asc" : "desc"}
+      onChange={setSortBy}
+      className={opts.num ? "num" : ""}
+    >
+      {label}
+    </SortHeader>
+  );
+  const entry = data?.entry || [];
+  const exact = entry.reduce((s, e) => s + e.p_exact, 0);
+  const near = entry.reduce((s, e) => s + e.p_near, 0);
+  const oddsOf = useMemo(() => {
+    const m = {};
+    players.forEach((p) => (m[p.player_id] = p.p_pos));
+    return m;
+  }, [players]);
+  return (
+    <div className="stack">
+      <Section title={`HLTV Top 20 ${TOP20_YEAR}`}>
+        {error && <span className="pill warn">{error}</span>}
+        {data && (
+          <div className="breakdown-hero season-hero">
+            <div className="breakdown-id">
+              <div className="breakdown-id-text">
+                <div className="breakdown-id-name">Best entry</div>
+                <div className="breakdown-id-meta">
+                  <span>Fitted on {(data.trained_on || []).join(" · ")}</span>
+                </div>
+              </div>
+            </div>
+            <div className="breakdown-stats">
+              <div className="breakdown-stat">
+                <div className="breakdown-stat-value">{exact.toFixed(1)}</div>
+                <div className="breakdown-stat-label">Exact</div>
+              </div>
+              <div className="breakdown-stat">
+                <div className="breakdown-stat-value">{near.toFixed(1)}</div>
+                <div className="breakdown-stat-label">Within 2</div>
+              </div>
+              <div className="breakdown-stat total">
+                <div className="breakdown-stat-value">{data.expected_points.toFixed(1)}</div>
+                <div className="breakdown-stat-label">Expected pts</div>
+              </div>
+            </div>
+          </div>
+        )}
+      </Section>
+      {data && (
+        <Section title="Entry">
+          <table className="bp-table lb-table t20-table">
+            <thead>
+              <tr>
+                <th className="num">#</th>
+                <th>Player</th>
+                <th>Position odds</th>
+                <th className="num">Exact</th>
+                <th className="num">Within 2</th>
+                <th className="num">Exp pts</th>
+              </tr>
+            </thead>
+            <tbody>
+              {entry.map((e) => (
+                <tr key={e.position}>
+                  <td className="num">
+                    <strong>{e.position}</strong>
+                  </td>
+                  <td>
+                    <span className="t20-player">
+                      <PlayerPhoto playerId={e.player_id} name={e.name} />
+                      <strong>{e.name}</strong>
+                    </span>
+                  </td>
+                  <td>{oddsOf[e.player_id] ? <Top20Strip odds={oddsOf[e.player_id]} pick={e.position} /> : null}</td>
+                  <td className="num">{pct(e.p_exact)}</td>
+                  <td className="num">{pct(e.p_near)}</td>
+                  <td className="num">
+                    <strong>{e.expected.toFixed(2)}</strong>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </Section>
+      )}
+      {data && (
+        <Section title="Players">
+          <table className="bp-table lb-table t20-table">
+            <thead>
+              <tr>
+                {head("Player", "player", { asc: true })}
+                {head("Pick", "pick", { num: true, asc: true })}
+                {head("Top 20", "top20", { num: true })}
+                {head("Likely", "likely", { num: true, asc: true })}
+                <th>Position odds</th>
+                {head("Rating", "rating", { num: true })}
+                {head("vs Top 5", "rating_top", { num: true })}
+                {head("Deep runs", "rating_deep", { num: true })}
+                {head("MVP", "mvp", { num: true })}
+                {head("EVP", "evp", { num: true })}
+                {head("Placings", "place", { num: true })}
+                {head("Score", "score", { num: true })}
+              </tr>
+            </thead>
+            <tbody>
+              {sorted.map((p) => (
+                <tr key={p.player_id}>
+                  <td>
+                    <span className="t20-player">
+                      <PlayerPhoto playerId={p.player_id} name={p.name} />
+                      <strong>{p.name}</strong>
+                    </span>
+                  </td>
+                  <td className="num">{pickOf[p.player_id] ? <strong>{pickOf[p.player_id]}</strong> : <span className="muted">-</span>}</td>
+                  <td className="num">{pct(p.p_top20)}</td>
+                  <td className="num">{p.p_top20 >= 0.5 ? likely(p) : <span className="muted">-</span>}</td>
+                  <td>
+                    <Top20Strip odds={p.p_pos} pick={pickOf[p.player_id]} />
+                  </td>
+                  <td className="num">{dev(p.features.rating)}</td>
+                  <td className="num">{dev(p.features.rating_top)}</td>
+                  <td className="num">{dev(p.features.rating_deep)}</td>
+                  <td className="num">{p.features.mvp.toFixed(1)}</td>
+                  <td className="num">{p.features.evp.toFixed(1)}</td>
+                  <td className="num">{p.features.place.toFixed(1)}</td>
+                  <td className="num">
+                    <strong>{p.score.toFixed(2)}</strong>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </Section>
+      )}
+    </div>
+  );
+}
+
 function SeasonTab({ onOpenSettings }) {
   const [data, setData] = useState(null);
   const [state, setState] = useState("loading"); // loading | ready | disconnected | error
@@ -14148,6 +14352,7 @@ export default function App() {
     ),
     live: <LiveTab onOpenSettings={() => setActive("settings")} />,
     season: <SeasonTab onOpenSettings={() => setActive("settings")} />,
+    top20: <Top20Tab />,
     settings: <SettingsTab prefs={prefs} onPrefs={setPrefs} auth={auth} />,
     tournament: (
       <TournamentTab

@@ -4788,3 +4788,9 @@ button:disabled {
 .ll-sub b { color: var(--c-e9edf3); font-variant-numeric: tabular-nums; }
 .ll-sub b.ll-live { color: var(--c-3ee07a); text-transform: uppercase; font-family: var(--display); font-stretch: condensed; letter-spacing: 0.06em; }
 .events-table.live-list .ll-prog-cell .db-rate { justify-content: flex-end; }
+
+/* Top 20 prediction */
+.t20-player { display: inline-flex; align-items: center; gap: 8px; }
+.t20-strip { display: inline-grid; grid-template-columns: repeat(20, 7px); gap: 1px; vertical-align: middle; }
+.t20-cell { height: 14px; background: rgba(var(--rgb-ff6b1a), var(--a, 0)); box-shadow: inset 0 0 0 1px rgba(143, 163, 191, 0.12); }
+.t20-cell.pick { box-shadow: inset 0 0 0 2px var(--c-f2f5f9); }

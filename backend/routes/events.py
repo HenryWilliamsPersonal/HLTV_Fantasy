@@ -4371,13 +4371,11 @@ def get_hltv_result_match_details(match_url: str):
     }
 
 
-def discover_and_import_new_fantasy_events() -> Dict[str, Any]:
-    """Pull https://www.hltv.org/fantasy and import any fantasy events not in
-    the database yet (the front page links every open event as /fantasy/{id}).
-    The normal import activates what it imports, so the previously active
-    event is restored afterwards — an unattended nightly pull must not switch
-    the user's active event. Raises when the page shows no fantasy links at
-    all (layout change should fail loudly, not read as 'no new events')."""
+def _fantasy_front_page() -> Tuple[List[int], Dict[int, str], List[int]]:
+    """(every fantasy event id hltv.org/fantasy links, their official names,
+    the ids not held yet and not pruned by the operator). Raises when the page
+    shows no fantasy links at all (a layout change must fail loudly, not read
+    as 'no new events')."""
     from backend.services.hltv_browser import fetch_hltv_html
 
     html = fetch_hltv_html("https://www.hltv.org/fantasy")
@@ -4392,7 +4390,25 @@ def discover_and_import_new_fantasy_events() -> Dict[str, Any]:
         nav_names.setdefault(int(m.group(1)), m.group(2).strip())
     existing = {int(e["event_id"]) for e in list_events()}
     removed = set(list_deleted_event_ids())  # pruned by the operator: never re-imported
-    new_ids = [fid for fid in found if fid not in existing and fid not in removed]
+    return found, nav_names, [fid for fid in found if fid not in existing and fid not in removed]
+
+
+def new_fantasy_event_ids() -> List[int]:
+    """The fantasy events hltv.org/fantasy lists that are not held yet (one
+    page read; the scheduler's frequent new-event check)."""
+    return _fantasy_front_page()[2]
+
+
+def discover_and_import_new_fantasy_events() -> Dict[str, Any]:
+    """Pull https://www.hltv.org/fantasy and import any fantasy events not in
+    the database yet (the front page links every open event as /fantasy/{id}).
+    The normal import activates what it imports, so the previously active
+    event is restored afterwards — an unattended nightly pull must not switch
+    the user's active event. Raises when the page shows no fantasy links at
+    all (layout change should fail loudly, not read as 'no new events')."""
+    found, nav_names, new_ids = _fantasy_front_page()
+    existing = {int(e["event_id"]) for e in list_events()}
+    removed = set(list_deleted_event_ids())
     imported: List[int] = []
     failed: List[Dict[str, Any]] = []
     for fid in new_ids:

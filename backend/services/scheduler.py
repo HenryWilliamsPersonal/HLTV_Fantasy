@@ -72,6 +72,9 @@ logger = logging.getLogger(__name__)
 RESUME_WINDOW_SECONDS = 20 * 3600  # an interrupted batch older than this is left to the next slot
 RESUME_DELAY_SECONDS = 120  # let the process warm up before the resumed batch starts
 _TICK_SECONDS = 30
+# How often hltv.org/fantasy is read for a fantasy event not held yet (one
+# page; a new one is imported, rated and valued at once, not at night)
+NEW_EVENT_CHECK_S = 30 * 60
 
 
 class DataScheduler:
@@ -79,6 +82,7 @@ class DataScheduler:
         self._thread: Optional[threading.Thread] = None
         self._stop = threading.Event()
         self._run_lock = threading.Lock()  # only one ingestion batch at a time
+        self._new_event_checked = 0.0
         self._state_lock = threading.Lock()
         self._state: Dict[str, Any] = {
             "running": False,
@@ -128,6 +132,10 @@ class DataScheduler:
                 self._maybe_run_morning()
             except Exception:
                 logger.exception("Scheduler morning tick failed")
+            try:
+                self._maybe_check_new_events()
+            except Exception:
+                logger.exception("New-event check failed")
             try:
                 self._maybe_run_scheduled()
             except Exception:
@@ -272,6 +280,24 @@ class DataScheduler:
         if trigger == "catch-up":
             logger.info("Catching up the %s batch missed at %s", cfg.get("run_time"), due.strftime("%Y-%m-%d %H:%M"))
         self._run_batch(self._enabled_tasks(cfg), trigger=trigger, cfg=cfg)
+
+    def _maybe_check_new_events(self) -> None:
+        """Every NEW_EVENT_CHECK_S: read hltv.org/fantasy and, when it lists a
+        fantasy event not held yet, run the events task (import, trigger
+        rates, valuations) at once instead of waiting for the night."""
+        cfg = schedule_db.get_schedule_config()
+        if not cfg.get("enabled") or not cfg.get("do_events"):
+            return
+        now = time.time()
+        if now - self._new_event_checked < NEW_EVENT_CHECK_S or self._run_lock.locked():
+            return
+        self._new_event_checked = now
+        from backend.routes import events
+
+        new_ids = events.new_fantasy_event_ids()
+        if new_ids:
+            logger.info("New fantasy events on hltv.org/fantasy: %s; importing now", new_ids)
+            self._run_batch(["events"], trigger="new-event", cfg=cfg, tail=())
 
     def _maybe_run_morning(self) -> None:
         """The light morning run: the results import, then the season read

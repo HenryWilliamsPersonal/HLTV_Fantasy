@@ -367,6 +367,29 @@ def predict(conn, year: int, n_sims: int = 20000, target: int = WIN_SCORE) -> di
     def stats(t):
         return {"expected": float(t.mean()), "p_target": float((t >= target).mean()), "p90": float(np.percentile(t, 90))}
 
+    entry = entry_rows(win)
+    actual_rows, score = None, None
+    if year in LISTS:
+        # a past year: the model above never saw this list (train_years
+        # leaves the year out), so this is a fair backtest
+        real = {n.lower(): k + 1 for k, n in enumerate(LISTS[year])}
+        slot = {e["name"].lower(): e["position"] for e in entry}
+        for e in entry:
+            a = real.get(e["name"].lower())
+            e["actual_position"] = a
+            e["points"] = 0 if a is None else EXACT if a == e["position"] else NEAR if abs(a - e["position"]) <= NEAR_RANGE else 0
+        score = sum(e["points"] for e in entry)
+        by_name = {(names.get(pid) or "").lower(): i for i, pid in enumerate(pids)}
+        actual_rows = []
+        for k, n in enumerate(LISTS[year]):
+            i = by_name.get(n.lower())
+            actual_rows.append({
+                "position": k + 1, "name": n, "player_id": int(pids[i]) if i is not None else None,
+                "pick": slot.get(n.lower()),
+                "model_rank": int((s > s[i]).sum()) + 1 if i is not None else None,
+                "p_top20": float(P[i].sum()) if i is not None else 0.0,
+                "p_exact": float(P[i, k]) if i is not None else 0.0,
+            })
     counts = defaultdict(lambda: {"mvp": 0, "evp": 0})
     for a in aw_by_year.get(year, []):
         counts[a["player_id"]][a["kind"]] += 1
@@ -374,7 +397,9 @@ def predict(conn, year: int, n_sims: int = 20000, target: int = WIN_SCORE) -> di
     return {
         "year": year, "trained_on": years, "target": target, "events": len(ev_by_year.get(year, [])),
         "weights": dict(zip(FEATURES, [round(float(b), 3) for b in beta])),
-        "entry": entry_rows(win), "entry_stats": stats(win_tot), "ev_entry_stats": stats(ev_tot),
+        "entry": entry, "entry_stats": stats(win_tot), "ev_entry_stats": stats(ev_tot),
+        "actual": actual_rows, "score": score,
+        "years": sorted(set(y for y in built if y in LISTS) | {max(built)}),
         "players": [{"player_id": int(pids[i]), "name": names[pids[i]], "score": float(s[i]),
                      "p_top20": float(P[i].sum()), "p_pos": [round(float(x), 4) for x in P[i]],
                      "features": {f: round(float(v), 4) for f, v in zip(FEATURES, X[i])},

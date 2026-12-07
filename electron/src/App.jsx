@@ -6707,15 +6707,28 @@ function Top20Strip({ odds, pick }) {
 }
 
 function Top20Tab() {
+  const [year, setYear] = useState(TOP20_YEAR);
+  const [years, setYears] = useState([TOP20_YEAR]);
   const [data, setData] = useState(null);
   const [error, setError] = useState("");
   const [sortBy, setSortBy] = useState("score_desc");
   useEffect(() => {
+    let live = true;
+    setError("");
     api
-      .get(`/top20/${TOP20_YEAR}`, 60000)
-      .then((d) => setData(d))
-      .catch((e) => setError(String(e?.message || e)));
-  }, []);
+      .get(`/top20/${year}`, 120000)
+      .then((d) => {
+        if (!live) return;
+        setData(d);
+        if (d?.years?.length) setYears(d.years);
+      })
+      .catch((e) => live && setError(String(e?.message || e)));
+    return () => {
+      live = false;
+    };
+  }, [year]);
+  const past = Array.isArray(data?.actual);
+  const ptsCls = (v) => (v === 5 ? "pos" : v === 3 ? "" : "neg");
   const pct = (v) => (v == null ? "-" : `${v >= 0.995 ? 100 : v < 0.005 && v > 0 ? "<1" : Math.round(100 * v)}%`);
   const pctFine = (v) => (v == null ? "-" : v > 0 && v < 0.001 ? "<0.1%" : `${(100 * v).toFixed(v < 0.1 ? 1 : 0)}%`);
   const dev = (v) => (v == null ? "-" : `${v > 0 ? "+" : ""}${Number(v).toFixed(3)}`);
@@ -6772,13 +6785,22 @@ function Top20Tab() {
   }, [players]);
   return (
     <div className="stack">
-      <Section title={`HLTV Top 20 ${TOP20_YEAR}`}>
+      <Section title={`HLTV Top 20 ${year}`}>
+        <div className="top5-mode-row">
+          <div className="seg">
+            {years.map((y) => (
+              <button key={y} className={`seg-btn${y === year ? " on" : ""}`} onClick={() => setYear(y)}>
+                {y}
+              </button>
+            ))}
+          </div>
+        </div>
         {error && <span className="pill warn">{error}</span>}
         {data && (
           <div className="breakdown-hero season-hero">
             <div className="breakdown-id">
               <div className="breakdown-id-text">
-                <div className="breakdown-id-name">Best entry</div>
+                <div className="breakdown-id-name">{past ? "Backtest" : "Best entry"}</div>
                 <div className="breakdown-id-meta">
                   <span>Fitted on {(data.trained_on || []).join(" · ")}</span>
                   <span className="breakdown-id-sep">·</span>
@@ -6799,10 +6821,16 @@ function Top20Tab() {
                 <div className="breakdown-stat-value">{data.entry_stats.expected.toFixed(1)}</div>
                 <div className="breakdown-stat-label">Expected pts</div>
               </div>
-              <div className="breakdown-stat total">
+              <div className={`breakdown-stat${past ? "" : " total"}`}>
                 <div className="breakdown-stat-value">{pctFine(data.entry_stats.p_target)}</div>
                 <div className="breakdown-stat-label">{data.target}+ pts</div>
               </div>
+              {past && (
+                <div className="breakdown-stat total">
+                  <div className="breakdown-stat-value">{data.score}</div>
+                  <div className="breakdown-stat-label">Scored</div>
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -6818,6 +6846,8 @@ function Top20Tab() {
                 <th className="num">Exact</th>
                 <th className="num">Within 2</th>
                 <th className="num">Exp pts</th>
+                {past && <th className="num">Actual</th>}
+                {past && <th className="num">Pts</th>}
               </tr>
             </thead>
             <tbody>
@@ -6838,6 +6868,49 @@ function Top20Tab() {
                   <td className="num">
                     <strong>{e.expected.toFixed(2)}</strong>
                   </td>
+                  {past && <td className="num">{e.actual_position || <span className="muted">-</span>}</td>}
+                  {past && (
+                    <td className={`num ${ptsCls(e.points)}`}>
+                      <strong>{e.points}</strong>
+                    </td>
+                  )}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </Section>
+      )}
+      {past && (
+        <Section title={`HLTV list ${year}`}>
+          <table className="bp-table lb-table t20-table">
+            <thead>
+              <tr>
+                <th className="num">#</th>
+                <th>Player</th>
+                <th>Position odds</th>
+                <th className="num">Picked at</th>
+                <th className="num">Model rank</th>
+                <th className="num">Top 20</th>
+                <th className="num">Exact</th>
+              </tr>
+            </thead>
+            <tbody>
+              {data.actual.map((a) => (
+                <tr key={a.position}>
+                  <td className="num">
+                    <strong>{a.position}</strong>
+                  </td>
+                  <td>
+                    <span className="t20-player">
+                      <PlayerPhoto playerId={a.player_id} name={a.name} />
+                      <strong>{a.name}</strong>
+                    </span>
+                  </td>
+                  <td>{oddsOf[a.player_id] ? <Top20Strip odds={oddsOf[a.player_id]} pick={a.position} /> : null}</td>
+                  <td className={`num ${a.pick == null ? "neg" : a.pick === a.position ? "pos" : ""}`}>{a.pick ?? "-"}</td>
+                  <td className="num">{a.model_rank ?? "-"}</td>
+                  <td className="num">{pct(a.p_top20)}</td>
+                  <td className="num">{pct(a.p_exact)}</td>
                 </tr>
               ))}
             </tbody>

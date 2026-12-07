@@ -36,6 +36,5 @@ def prediction(year: int):
             conn.close()
         if result.get("missing"):
             raise HTTPException(status_code=404, detail=f"No award events read for {year} yet")
-        result["actual"] = top20.LISTS.get(year)
         _CACHE[year] = (sig, result)
         return result

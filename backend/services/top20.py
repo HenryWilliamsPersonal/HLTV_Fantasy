@@ -59,7 +59,7 @@ LISTS: Dict[int, List[str]] = {
            "Twistzz", "mezii", "Senzu", "XANTARES", "YEKINDAR", "xertioN", "torzsi", "NiKo", "iM", "b1t"],
 }
 
-FEATURES = ("rating_year", "rating_top", "mvp", "evp", "place", "volume")
+FEATURES = ("rating_year", "rating_top", "awards", "place", "volume")
 K_SHRINK, MIN_MAPS, L2 = 25.0, 25, 1.0
 # Recent lists count more: a list's weight halves every RECENCY_HALF_LIFE
 # years before the predicted year (the committee changed in 2023; the
@@ -134,6 +134,42 @@ def _year_rating(rows: List[dict], pids: List[int]) -> List[float]:
             for p in pids]
 
 
+EVP_ORDER_KEY = "_evp_order"
+
+
+def award_grade(aw: dict, order: Optional[List[int]], evps: List[int]) -> float:
+    """MVP 1; EVPs in HLTV's article order from 0.75 (the MVP runner-up)
+    down to 0.35 (the last); EVPs of an event without an ordered article
+    get the middle, 0.55. The committee compares players on these ladders
+    first (graded awards: held-out likelihood 90.7 -> 88.4 on 2023-2025)."""
+    if aw["kind"] == "mvp":
+        return 1.0
+    ranked = [p for p in (order or []) if p in evps]
+    if aw["player_id"] not in ranked:
+        return 0.55
+    k = ranked.index(aw["player_id"])
+    return 0.75 - 0.4 * k / max(1, len(evps) - 1)
+
+
+def evp_orders(awards: List[dict], articles: List[dict]) -> Dict[int, List[int]]:
+    """event_id -> EVP article's player order: the article (read that year or
+    the next) sharing most players with the event's awards, at least 2 and
+    60% of them."""
+    by_event = defaultdict(set)
+    for a in awards:
+        by_event[a["event_id"]].add(a["player_id"])
+    out = {}
+    for eid, players in by_event.items():
+        best, overlap = None, 0
+        for art in articles:
+            o = len(players & set(art["players"]))
+            if o > overlap:
+                best, overlap = art, o
+        if best and overlap >= max(2, 0.6 * len(players)):
+            out[eid] = best["players"]
+    return out
+
+
 def year_features(events: List[dict], awards: List[dict], ew=None, k_shrink=K_SHRINK,
                   min_maps=MIN_MAPS, year_pages=None) -> Tuple[List[int], Dict[int, str], np.ndarray]:
     """One row per player with min_maps maps at the year's award events.
@@ -164,16 +200,22 @@ def year_features(events: List[dict], awards: List[dict], ew=None, k_shrink=K_SH
             a = acc[r["player_id"]]
             a["wn_top"] += w * r["maps"]
             a["wdev_top"] += w * r["maps"] * (r["rating"] - tmean)
+    order = (year_pages or {}).get(EVP_ORDER_KEY) or {}
+    evps = defaultdict(list)
+    for aw in awards:
+        if aw["kind"] == "evp":
+            evps[aw["event_id"]].append(aw["player_id"])
     for aw in awards:
         if aw["event_id"] in wts:
-            acc[aw["player_id"]][aw["kind"]] += wts[aw["event_id"]]
+            acc[aw["player_id"]]["awards"] += wts[aw["event_id"]] * award_grade(
+                aw, order.get(aw["event_id"]), evps[aw["event_id"]])
     pids, rows = [], []
     for pid, a in acc.items():
         if a["n"] < min_maps:
             continue
         pids.append(pid)
         rows.append([0.0, a["wdev_top"] / (a["wn_top"] + k_shrink),
-                     a["mvp"], a["evp"], a["place"], math.log1p(a["wn"])])
+                     a["awards"], a["place"], math.log1p(a["wn"])])
     X = np.array(rows, dtype=float).reshape(-1, len(FEATURES))
     X[:, 0] = _year_rating((year_pages or {}).get(YEAR_PAGE, []), pids)
     return pids, names, X
@@ -190,7 +232,13 @@ def load_history(conn):
         by_year_ev[e["year"]].append(e)
     for a in awards:
         by_year_aw[a["year"]].append(a)
-    return by_year_ev, by_year_aw, H.stored_year_pages(conn)
+    pages = H.stored_year_pages(conn)
+    articles = H.stored_evp_orders(conn)
+    for y, aw in by_year_aw.items():
+        arts = [a for a in articles if a["year"] in (y, y + 1)]
+        if arts:
+            pages.setdefault(y, {})[EVP_ORDER_KEY] = evp_orders(aw, arts)
+    return by_year_ev, by_year_aw, pages
 
 
 def label_order(pids, names, year) -> List[int]:

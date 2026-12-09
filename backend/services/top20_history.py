@@ -126,6 +126,10 @@ def ensure_schema(conn) -> None:
             kind TEXT, player_id INTEGER, player TEXT, event_id INTEGER, event_slug TEXT, event TEXT,
             hltv_tier INTEGER, team_id INTEGER, team TEXT, rating REAL, rating_version TEXT, year INTEGER,
             PRIMARY KEY (kind, player_id, event_id));
+        CREATE TABLE IF NOT EXISTS top20_news_months (
+            year INTEGER, month INTEGER, links_json TEXT, read_at REAL, PRIMARY KEY (year, month));
+        CREATE TABLE IF NOT EXISTS top20_evp_articles (
+            url TEXT PRIMARY KEY, year INTEGER, sections_json TEXT, read_at REAL);
         CREATE TABLE IF NOT EXISTS top20_year_pages (
             year INTEGER, page TEXT, rows_json TEXT, read_at REAL, PRIMARY KEY (year, page));
         CREATE TABLE IF NOT EXISTS top20_events (
@@ -262,6 +266,102 @@ def _read_year_pages(conn, current_year: int, refresh_current: bool) -> int:
     return n
 
 
+# ---------------------------------------------------------------- EVP order
+# HLTV's per-event "The EVPs of ..." articles give each EVP a section (a
+# chart image, then a paragraph opening with the player), in award order:
+# the first EVP is the MVP runner-up. The committee's first check between
+# two close players is who ranked higher on the award lists of events both
+# played, so the order below the MVP is read too. Found through HLTV's
+# monthly news archive.
+LADDER_FROM = 2023
+_MONTHS = ("january", "february", "march", "april", "may", "june", "july", "august",
+           "september", "october", "november", "december")
+_EVP_LINK = re.compile(r'href="(/news/\d+/the-evps[^"#?]*)"')
+
+
+def parse_evp_article(page: str) -> List[int]:
+    """Player ids in section order: the first player linked after each image."""
+    start = page.find('class="newstext-con')
+    end = page.find('class="article-info', start)
+    body = page[start:end if end > 0 else len(page)]
+    out: List[int] = []
+    for seg in body.split('<div class="image-con">')[1:]:
+        p = re.search(r'<p class="news-block">.*?href="/player/(\d+)/', seg, re.S)
+        if p and int(p.group(1)) not in out:
+            out.append(int(p.group(1)))
+    return out
+
+
+def stored_evp_orders(conn) -> List[Dict]:
+    ensure_schema(conn)
+    return [{"url": d["url"], "year": d["year"], "players": json.loads(d["sections_json"] or "[]")}
+            for d in _rows(conn, "SELECT url, year, sections_json FROM top20_evp_articles")]
+
+
+def _fetch_many(paths: List[str], chunk: int = 3) -> Dict[str, str]:
+    """Same-origin fetches inside one HLTV page, a few at a time."""
+    from backend.services.hltv_browser import run_hltv_browser_session
+
+    def session(driver):
+        driver.set_script_timeout(120)
+        out = {}
+        for i in range(0, len(paths), chunk):
+            part = paths[i:i + chunk]
+            backoff = 15.0
+            for attempt in range(4):
+                res = driver.execute_async_script(_FETCH_JS, part) or []
+                codes = [int((r or {}).get("status") or 0) for r in res]
+                if len(res) == len(part) and all(c == 200 for c in codes):
+                    out.update({u: r["text"] for u, r in zip(part, res)})
+                    break
+                if any(c == 429 for c in codes) and attempt < 3:
+                    time.sleep(backoff)
+                    backoff *= 2
+                    continue
+                raise RuntimeError(f"HTTP {codes}")
+            time.sleep(PAUSE)
+        return out
+
+    return run_hltv_browser_session("https://www.hltv.org/news", session, timeout_ms=60000) or {}
+
+
+def _read_evp_ladder(conn) -> int:
+    """Archive months not read yet (the current and last month again), then
+    every EVP article found there not read yet."""
+    now = time.localtime()
+    have = {(r[0], r[1]) for r in conn.execute("SELECT year, month FROM top20_news_months")}
+    months = [(y, m) for y in range(LADDER_FROM, now.tm_year + 1) for m in range(1, 13)
+              if (y, m) <= (now.tm_year, now.tm_mon)]
+    recent = {(now.tm_year, now.tm_mon), (now.tm_year - (now.tm_mon == 1), (now.tm_mon - 2) % 12 + 1)}
+    todo = [ym for ym in months if ym not in have or ym in recent]
+    for i in range(0, len(todo), 6):
+        part = todo[i:i + 6]
+        _STATE.update(message=f"news archive {part[0][0]}-{part[0][1]:02d}")
+        paths = {f"/news/archive/{y}/{_MONTHS[m - 1]}": (y, m) for y, m in part}
+        pages = _fetch_many(list(paths))
+        with conn:
+            for path, (y, m) in paths.items():
+                links = sorted(set(_EVP_LINK.findall(pages.get(path, ""))))
+                conn.execute("INSERT OR REPLACE INTO top20_news_months VALUES (?,?,?,?)",
+                             (y, m, json.dumps(links), time.time()))
+    read = {r[0] for r in conn.execute("SELECT url FROM top20_evp_articles")}
+    links = []
+    for y, js in conn.execute("SELECT year, links_json FROM top20_news_months"):
+        links += [(u, y) for u in json.loads(js or "[]") if u not in read]
+    n = 0
+    for i in range(0, len(links), 9):
+        part = links[i:i + 9]
+        _STATE.update(message=f"EVP articles {i + 1}-{i + len(part)} of {len(links)}")
+        pages = _fetch_many([u for u, _ in part])
+        with conn:
+            for u, y in part:
+                if u in pages:
+                    conn.execute("INSERT OR REPLACE INTO top20_evp_articles VALUES (?,?,?,?)",
+                                 (u, y, json.dumps(parse_evp_article(pages[u])), time.time()))
+                    n += 1
+    return n
+
+
 # ---------------------------------------------------------------- the read
 _STATE = {"running": False, "done": 0, "total": 0, "message": "", "started_at": None}
 _LOCK = threading.Lock()
@@ -381,9 +481,15 @@ def read(refresh_awards: bool = True) -> str:
             years = _read_year_pages(conn, cur, refresh_awards)
         except Exception as exc:  # noqa: BLE001 — the next run reads them again
             log.warning("Top 20 year stats failed: %s", exc)
+        articles = 0
+        try:
+            articles = _read_evp_ladder(conn)
+        except Exception as exc:  # noqa: BLE001 — the next run reads them again
+            log.warning("Top 20 EVP articles failed: %s", exc)
         conn.close()
         note = (f"{len(events)} award events, {read_n - failed} read" + (f", {failed} failed" if failed else "")
-                + (f", {years} years of stats" if years else ""))
+                + (f", {years} years of stats" if years else "")
+                + (f", {articles} EVP articles" if articles else ""))
         _STATE.update(message=note)
         log.info("Top 20 history: %s", note)
         return note
@@ -412,6 +518,7 @@ def resume_if_incomplete() -> None:
         years = conn.execute("SELECT count(DISTINCT year) FROM top20_year_pages WHERE year>=?",
                              (YEAR_FROM,)).fetchone()[0]
         missing += years < time.localtime().tm_year - YEAR_FROM + 1
+        missing += conn.execute("SELECT count(*) FROM top20_evp_articles").fetchone()[0] == 0
     finally:
         conn.close()
     if n_awards == 0 or missing:

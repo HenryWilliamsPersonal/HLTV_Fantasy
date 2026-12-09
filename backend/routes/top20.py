@@ -19,7 +19,7 @@ def _signature(conn, year: int):
     top20_history.ensure_schema(conn)
     return conn.execute(
         "SELECT (SELECT count(*) FROM top20_awards), (SELECT count(*) FROM top20_events),"
-        " (SELECT max(read_at) FROM top20_events), (SELECT max(read_at) FROM top20_year_pages)").fetchone()
+        " (SELECT max(read_at) FROM top20_events), (SELECT max(read_at) FROM top20_year_pages), (SELECT max(read_at) FROM top20_evp_articles)").fetchone()
 
 
 @router.get("/{year}")

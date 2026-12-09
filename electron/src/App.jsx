@@ -6752,6 +6752,9 @@ function Top20Tab() {
           return likely(p);
         case "pick":
           return pickOf[p.player_id] || 99;
+        case "mvp":
+        case "evp":
+          return p.awards?.[key] || 0;
         default:
           return key in (p.features || {}) ? p.features[key] : p.score;
       }

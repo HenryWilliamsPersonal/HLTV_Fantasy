@@ -59,7 +59,14 @@ LISTS: Dict[int, List[str]] = {
            "Twistzz", "mezii", "Senzu", "XANTARES", "YEKINDAR", "xertioN", "torzsi", "NiKo", "iM", "b1t"],
 }
 
-FEATURES = ("rating_year", "rating_top", "awards", "place", "volume")
+FEATURES = ("rating_year", "rating_top", "awards", "place", "volume", "rating_events")
+# rating_events: each event's rating gap to its field counts once, weighted by
+# the event's quality and by min(maps, 15) / 15, shrunk by EVENT_K weighted
+# events toward the field. Added to the other ratings it scored 167 points on
+# 2023-2025 left out (current model 158) at an equal likelihood (123.9 vs
+# 124.1); replacing rating_top with it was worse (131.4), and a prior below
+# the field instead of at it gave nothing.
+EVENT_K, EVENT_MIN_MAPS, EVENT_FULL_MAPS = 2.0, 5, 15
 K_SHRINK, MIN_MAPS, L2 = 25.0, 25, 1.0
 # Recent lists count more: a list's weight halves every RECENCY_HALF_LIFE
 # years before the predicted year (the committee changed in 2023; the
@@ -195,6 +202,11 @@ def year_features(events: List[dict], awards: List[dict], ew=None, k_shrink=K_SH
             a["wn"] += w * r["maps"]
             a["place"] += w * _place_pts(places.get(r.get("team_id")))
         top = ev.get("top5") or []
+        for r in ev["stats"]:
+            if r["maps"] >= EVENT_MIN_MAPS:
+                u = w * min(r["maps"], EVENT_FULL_MAPS) / EVENT_FULL_MAPS
+                acc[r["player_id"]]["wn_ev"] += u
+                acc[r["player_id"]]["wdev_ev"] += u * (r["rating"] - mean)
         tmean = _field_mean(top)
         for r in top:
             a = acc[r["player_id"]]
@@ -215,7 +227,8 @@ def year_features(events: List[dict], awards: List[dict], ew=None, k_shrink=K_SH
             continue
         pids.append(pid)
         rows.append([0.0, a["wdev_top"] / (a["wn_top"] + k_shrink),
-                     a["awards"], a["place"], math.log1p(a["wn"])])
+                     a["awards"], a["place"], math.log1p(a["wn"]),
+                     a["wdev_ev"] / (a["wn_ev"] + EVENT_K)])
     X = np.array(rows, dtype=float).reshape(-1, len(FEATURES))
     X[:, 0] = _year_rating((year_pages or {}).get(YEAR_PAGE, []), pids)
     return pids, names, X

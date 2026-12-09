@@ -6932,6 +6932,7 @@ function Top20Tab() {
                 <th>Position odds</th>
                 {head("Rating vs Top 20", "rating_year", { num: true })}
                 {head("vs Top 5", "rating_top", { num: true })}
+                {head("Event Rating", "rating_events", { num: true })}
                 {head("MVP", "mvp", { num: true })}
                 {head("EVP", "evp", { num: true })}
                 {head("Placings", "place", { num: true })}
@@ -6955,6 +6956,7 @@ function Top20Tab() {
                   </td>
                   <td className="num">{p.features.rating_year.toFixed(2)}</td>
                   <td className="num">{dev(p.features.rating_top)}</td>
+                  <td className="num">{dev(p.features.rating_events)}</td>
                   <td className="num">{p.awards?.mvp || <span className="muted">0</span>}</td>
                   <td className="num">{p.awards?.evp || <span className="muted">0</span>}</td>
                   <td className="num">{p.features.place.toFixed(1)}</td>

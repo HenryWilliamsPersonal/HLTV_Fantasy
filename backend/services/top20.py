@@ -291,8 +291,13 @@ def standardize(X, ref=None):
 # Sampling noise: normal with the Gumbel's spread (pi / sqrt 6). The
 # Plackett-Luce fit's Gumbel tail gave weak players too much of the list: in
 # the left-out years 143 player-years at ~2% each for the top 20 and none
-# made it; normal noise scored the real positions better.
-NOISE_SD = math.pi / math.sqrt(6)
+# made it; normal noise scored the real positions better. Narrowed by
+# NOISE_SCALE: on the left-out committee years the real positions scored
+# best at 0.8-0.9 of the fit's spread (log score -125.3 at 1.0, -124.1 at
+# 0.9) and the entry's expected points matched its real points (154 vs 158
+# over 2023-2025, against 147 at 1.0).
+NOISE_SCALE = 0.85
+NOISE_SD = NOISE_SCALE * math.pi / math.sqrt(6)
 
 
 def sample_positions(scores, n_sims=20000, seed=0) -> np.ndarray:

@@ -156,6 +156,12 @@ async def _lifespan(app: FastAPI):
             logging.getLogger(__name__).warning("Could not migrate stored roster sets", exc_info=True)
         groups.warm_caches()  # ~10 s: outcome sample + the three default Top 5 queries
         try:
+            from backend.services import field_projection
+
+            field_projection.start_warmer()  # the Live page's teams / leaderboard / best team
+        except Exception:  # noqa: BLE001
+            logging.getLogger(__name__).warning("Could not start the live warmer", exc_info=True)
+        try:
             playoff.seed_playoff_queries()  # parse the combos blob + cache the default queries
         except Exception:  # noqa: BLE001
             pass

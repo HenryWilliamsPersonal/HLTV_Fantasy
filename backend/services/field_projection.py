@@ -24,7 +24,9 @@ logger = logging.getLogger(__name__)
 _LOCK = threading.Lock()
 _CACHE: Dict[int, Dict[str, Any]] = {}  # event_id -> {"key", "players", "built_at"}
 _TEAMS_CACHE: Dict[int, Dict[str, Any]] = {}  # event_id -> {"key", "rows"}
+_ROLE_CACHE: Dict[int, Dict[str, Any]] = {}  # event_id -> {"key", "value"}
 PAGE_SIZE = 50
+_NO_PATHS: Dict[str, Any] = {"players": {}, "outcomes": 0}  # one object: team_rows keys its cache on id()
 
 
 def _finished(entry: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -45,7 +47,7 @@ def _remaining(event_id: int) -> Dict[str, Any]:
     latest = groups._GROUPS_STATE.load(key=eid) or {}
     results = latest.get("results") or {}
     if str(results.get("group_format") or "") not in ("swiss", "bracket"):
-        return {"players": {}, "outcomes": 0}
+        return _NO_PATHS
     entry = live_state.live_event(eid, fetch_if_missing=False) or {}
     finished = _finished(entry)
     key = (latest.get("updated_at"), tuple((int(m["match_id"] or 0), int(m["winner"])) for m in finished))
@@ -102,10 +104,22 @@ def _role_values(event_id: int) -> Dict[tuple, float]:
     """(player_id, role name) -> the role's mean points per match observed on
     the field: this event first, then the other stored fields (the earlier
     stage of the same tournament)."""
+    from backend.data.db import connect
     from backend.services import fantasy_field
 
+    conn = connect()
+    try:
+        stored = [tuple(r) for r in conn.execute(
+            "SELECT event_id, COUNT(*), MAX(read_at) FROM fantasy_field_teams GROUP BY event_id ORDER BY MAX(read_at) DESC").fetchall()]
+    finally:
+        conn.close()
+    key = tuple(stored)
+    with _LOCK:
+        hit = _ROLE_CACHE.get(int(event_id))
+        if hit and hit["key"] == key:
+            return hit["value"]
     out: Dict[tuple, float] = {}
-    events = [int(event_id)] + [e for e in fantasy_field.stored_events() if int(e) != int(event_id)]
+    events = [int(event_id)] + [int(r[0]) for r in stored if int(r[0]) != int(event_id)]
     for eid in events:
         facts = (fantasy_field.match_facts(eid).get("players") or {})
         for pid, f in facts.items():
@@ -114,6 +128,8 @@ def _role_values(event_id: int) -> Dict[tuple, float]:
                 k = (int(pid), str(r.get("role_name") or ""))
                 if vals and k not in out:
                     out[k] = sum(vals) / len(vals)
+    with _LOCK:
+        _ROLE_CACHE[int(event_id)] = {"key": key, "value": out}
     return out
 
 
@@ -124,9 +140,8 @@ def team_rows(event_id: int) -> Dict[str, Any]:
     from backend.services import fantasy_field
 
     eid = int(event_id)
-    stored = fantasy_field.teams(eid)
-    if not stored:
-        return {"rows": [], "teams": 0}
+    # the facts key is the stored field's (team count, last read): checked
+    # before the ~15k stored teams are loaded
     facts_all = fantasy_field.match_facts(eid)
     rem = _remaining(eid)
     key = (facts_all.get("_key"), id(rem))
@@ -134,6 +149,9 @@ def team_rows(event_id: int) -> Dict[str, Any]:
         hit = _TEAMS_CACHE.get(eid)
         if hit and hit["key"] == key:
             return hit["value"]
+    stored = fantasy_field.teams(eid)
+    if not stored:
+        return {"rows": [], "teams": 0}
     facts = facts_all.get("players") or {}
     role_pm = _role_values(eid)
     engine_role = rem.get("engine_role") or {}
@@ -206,3 +224,45 @@ def page(event_id: int, q: str = "", sort: str = "expected_final", desc: bool = 
     out = [dict(r, mine=r["team_id"] in mine_ids) for r in rows[start:start + size]]
     mine_rows = [dict(r, mine=True) for r in data["rows"] if r["team_id"] in mine_ids]
     return {"rows": out, "total": total, "teams": data["teams"], "page": int(page_no), "size": size, "outcomes": data.get("outcomes"), "mine": mine_rows}
+
+
+def warm(event_id: int) -> None:
+    """Build the event's team projection and leaderboard off the request path."""
+    from backend.services import fantasy_field, leaderboard, live_state
+
+    eid = int(event_id)
+    if not live_state.live_event(eid, fetch_if_missing=False):
+        return
+    leaderboard.event_leaderboard(eid)
+    if fantasy_field.status(eid).get("teams_stored"):
+        team_rows(eid)
+        fantasy_field.best_team(eid)
+
+
+def _warm_loop() -> None:
+    """Warm every event on the Live page at start, then each event whose
+    matches change (services/live_pages) — the first open after a restart
+    or a result was 8-28 s."""
+    from backend.services import live_pages, live_state
+
+    seen = live_pages.version()
+    for e in live_state.live_events():
+        try:
+            warm(int(e["event_id"]))
+        except Exception:  # noqa: BLE001
+            logger.warning("Could not warm live event %s", e.get("event_id"), exc_info=True)
+    while True:
+        time.sleep(5.0)
+        current = live_pages.version()
+        if current == seen:
+            continue
+        for change in live_pages.changes_since(seen):
+            try:
+                warm(int(change["event_id"]))
+            except Exception:  # noqa: BLE001
+                logger.warning("Could not warm live event %s", change.get("event_id"), exc_info=True)
+        seen = current
+
+
+def start_warmer() -> None:
+    threading.Thread(target=_warm_loop, name="live-warm", daemon=True).start()

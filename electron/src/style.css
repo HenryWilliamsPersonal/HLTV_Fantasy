@@ -4847,3 +4847,5 @@ button:disabled {
 .mt-team .event-team-players > .event-player-card { flex: 0 1 calc((100% - 40px) / 5); }
 .pvc-result.won { color: var(--val-pos); }
 .pvc-result.lost { color: var(--val-neg); }
+/* the booster bar spans the foot under the card's figures */
+.pvc-foot > .mt-booster { margin-top: 4px; text-align: center; }

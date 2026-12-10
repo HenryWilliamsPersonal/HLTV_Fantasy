@@ -7680,7 +7680,6 @@ function MyTeamPanel({ ev, onOpenSettings }) {
             ? [["Rating", fmt1(parts.rating)], ["Team", fmt1(parts.team)], ["Role", fmt1(parts.role)], ["Boost", fmt1(parts.booster)]].map(([l, v]) => [l, v, "pvc-pending"])
             : [["Rating", t.rating_points], ["Team", t.team_points], ["Role", t.role_points], ["Boost", t.booster_points]].map(([l, v]) => [l, signed(v), Number(v) < 0 ? "neg" : ""])
         }
-        foot={next && t.start_text ? <span className="pvc-when">{t.start_text}</span> : null}
         onClick={openable ? () => setCardDetail(t) : null}
       />
     );
@@ -7817,7 +7816,7 @@ function MyTeamPanel({ ev, onOpenSettings }) {
                           <span className="pvc-next">
                             {n ? (
                               <>
-                                {live ? <b className="pvc-live-tag">In match</b> : <span className="pvc-when">{n.when}</span>}
+                                {live ? <b className="pvc-live-tag">In match</b> : null}
                                 <span>
                                   vs {n.opp}
                                 </span>
@@ -7827,7 +7826,7 @@ function MyTeamPanel({ ev, onOpenSettings }) {
                               <span className="muted">No upcoming match</span>
                             )}
                           </span>
-                          <span className={`pvc-booster${p.booster ? " on" : ""}`}>{p.booster || "No booster"}</span>
+                          <span className={`mt-booster${p.booster ? " assigned" : ""}`}>{p.booster || "No booster"}</span>
                         </>
                       }
                     />
@@ -7837,16 +7836,19 @@ function MyTeamPanel({ ev, onOpenSettings }) {
             </div>
           </div>
         </div>
-        {(report.messages || []).length > 0 && (
-          <div className="mt-msg-list">
+      </Section>
+      {(report.messages || []).length > 0 && (
+        <div className="card sub mt-box">
+          <h3>Messages</h3>
+          <div className="mt-messages">
             {report.messages.map((msg, i) => (
-              <div className="mt-msg" key={i}>
+              <div className="mt-message" key={i}>
                 {messageWithPoints(String(msg))}
               </div>
             ))}
           </div>
-        )}
-      </Section>
+        </div>
+      )}
       {(report.rounds || []).length > 0 && (
         <Section title="Round by round">
           <div className="event-team-rows">

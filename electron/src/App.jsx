@@ -300,6 +300,46 @@ function PlayerPhoto({ playerId, name, size = 26, className = "" }) {
   );
 }
 
+// The player card of the valuation pages (Tournament rosters): photo, name
+// and price, role, the big total and its value against a reference, the four
+// point components along the bottom. Every page that shows a player's points
+// as a card uses this one. `sub` replaces the role line (a match result);
+// `foot` adds a line under the components (next match, booster).
+function PlayerValueCard({ playerId, name, price, roleId, roleName, sub, total, totalClass = "", value, valueText, stats = [], onClick, className = "", foot }) {
+  const v = value == null || Number.isNaN(Number(value)) ? null : Number(value);
+  const tone = v == null ? "" : v > 0.005 ? " pos" : v < -0.005 ? " neg" : "";
+  return (
+    <div className={`event-player-card${onClick ? " clickable" : ""}${className ? ` ${className}` : ""}`} onClick={onClick || undefined}>
+      <PlayerPhoto playerId={playerId} name={name} size={52} />
+      <div className="event-player-headline">
+        <div className="event-player-name">{name}</div>
+        {price != null && Number(price) > 0 && <div className="event-player-price combo-price">${Math.round(Number(price) / 1000)}k</div>}
+      </div>
+      {sub ? (
+        <div className="event-player-role pvc-sub">{sub}</div>
+      ) : roleId != null || roleName ? (
+        <div className="event-player-role">
+          {roleId != null && <RoleBadge roleId={roleId} size={30} />}
+          <span>{roleName || ROLE_NAMES[roleId] || `Role ${roleId}`}</span>
+        </div>
+      ) : (
+        <div className="event-player-role pvc-sub muted">No role</div>
+      )}
+      <div className={`event-player-rating${totalClass ? ` ${totalClass}` : ""}`}>{total}</div>
+      <div className="event-player-stats ev-mini">
+        {stats.map(([label, val, cls]) => (
+          <div className="event-player-stat" key={label}>
+            <div className={`event-player-mini${cls ? ` ${cls}` : ""}`}>{val}</div>
+            <div className="event-player-stat-label">{label}</div>
+          </div>
+        ))}
+      </div>
+      {v != null && <div className={`event-player-value${tone}`}>{valueText != null ? valueText : `${v >= 0 ? "+" : ""}${v.toFixed(1)}`}</div>}
+      {foot ? <div className="pvc-foot">{foot}</div> : null}
+    </div>
+  );
+}
+
 // A player's last matches as small bars around a 1.00 line (oldest left,
 // newest right; green above 1.00, red below) with the average beside them.
 function FormBars({ ratings, avg }) {
@@ -7603,10 +7643,6 @@ function MyTeamPanel({ ev, onOpenSettings }) {
     return null;
   };
   const resultWord = (t) => (t.result === "WON" ? "Won" : t.result === "LOST" ? "Lost" : t.result === "NEXT" ? "Next match" : t.result ? t.result.charAt(0) + t.result.slice(1).toLowerCase() : "-");
-  // One player's match card: portrait, name and result; on the right the
-  // points scored, the model's expectation for the round and the difference
-  // (a coming match: its start time and the expectation). Clicking a card
-  // opens the breakdown by component (rating, team, role, booster).
   const COMPS = [
     ["rating", "Rating"],
     ["team", "Team"],
@@ -7616,47 +7652,37 @@ function MyTeamPanel({ ev, onOpenSettings }) {
   ];
   const actualOf = (t, k) => (k === "total" ? t.points : k === "rating" ? t.rating_points : k === "team" ? t.team_points : k === "role" ? t.role_points : t.booster_points);
   const diffClass = (v) => (v == null ? "" : Number(v) < 0 ? " neg" : Number(v) > 0 ? " pos" : "");
+  // One played / coming match as the shared player card: points (or the
+  // expectation of a coming match) with the difference, the result as the
+  // card's sub line, the four components along the bottom.
   const trackCard = (t, i) => {
-    const played = t.result === "WON" || t.result === "LOST";
+    const played = t.result === "WON" || t.result === "LOST" || t.result === "PADDING";
+    const next = t.result === "NEXT";
     const openable = Boolean(t.expected_parts) || played;
+    const sub = (
+      <span className={`pvc-result${t.result === "WON" ? " won" : t.result === "LOST" ? " lost" : ""}`}>
+        {t.opponent_hltv_team_id ? <TeamLogo hltvTeamId={t.opponent_hltv_team_id} name={t.opponent} size={18} /> : null}
+        <span title={`${resultWord(t)}${t.opponent ? ` vs ${t.opponent}` : ""}`}>{t.opponent ? `vs ${t.opponent}` : resultWord(t)}</span>
+      </span>
+    );
+    const parts = next ? t.expected_parts || {} : null;
     return (
-      <div className={`mt-track${openable ? " clickable" : ""}${t.result === "NEXT" ? " next" : ""}`} key={`${t.player_id}-${i}`} onClick={() => openable && setCardDetail(t)}>
-        <div className="mt-track-top">
-          <PlayerPhoto playerId={t.player_id} name={t.name} size={56} className="mt-track-photo" />
-          <div className="mt-track-text">
-            <div className="mt-track-name">{t.name}</div>
-            <div className={`mt-track-result${t.result === "WON" ? " won" : t.result === "LOST" ? " lost" : ""}`}>
-              {t.opponent_hltv_team_id ? <TeamLogo hltvTeamId={t.opponent_hltv_team_id} name={t.opponent} size={18} /> : null}
-              {resultWord(t)}
-              {t.opponent && t.result !== "NEXT" ? ` vs ${t.opponent}` : ""}
-              {t.result === "NEXT" && t.opponent ? ` · ${t.opponent}` : ""}
-            </div>
-          </div>
-          {t.result === "NEXT" ? (
-            <div className="mt-track-pts">
-              <div className="mt-track-time">{(t.start_text || "").replace(" - ", "\n").split("\n").map((part, k) => <div key={k}>{part}</div>)}</div>
-              {t.expected != null && <div className="mt-track-exp">exp {fmt1(t.expected)}</div>}
-            </div>
-          ) : (
-            <div className={`mt-track-points${Number(t.points) < 0 ? " neg" : ""}`}>{t.points ?? 0} pts</div>
-          )}
-        </div>
-        {(played || t.result === "PADDING") && (
-          <div className="event-player-stats ev-mini mt-track-stats">
-            {[
-              ["Rating", t.rating_points],
-              ["Team", t.team_points],
-              ["Role", t.role_points],
-              ["Booster", t.booster_points],
-            ].map(([label, v]) => (
-              <div className="event-player-stat" key={label}>
-                <span className="event-player-mini">{signed(v)}</span>
-                <span className="event-player-stat-label">{label}</span>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
+      <PlayerValueCard
+        key={`${t.player_id}-${i}`}
+        playerId={t.player_id}
+        name={t.name}
+        sub={sub}
+        total={next ? fmt1(t.expected) : signed(t.points ?? 0)}
+        totalClass={next ? "pvc-pending" : Number(t.points) < 0 ? "neg" : ""}
+        value={!next && t.difference != null ? Number(t.difference) : null}
+        stats={
+          next
+            ? [["Rating", fmt1(parts.rating)], ["Team", fmt1(parts.team)], ["Role", fmt1(parts.role)], ["Boost", fmt1(parts.booster)]].map(([l, v]) => [l, v, "pvc-pending"])
+            : [["Rating", t.rating_points], ["Team", t.team_points], ["Role", t.role_points], ["Boost", t.booster_points]].map(([l, v]) => [l, signed(v), Number(v) < 0 ? "neg" : ""])
+        }
+        foot={next && t.start_text ? <span className="pvc-when">{t.start_text}</span> : null}
+        onClick={openable ? () => setCardDetail(t) : null}
+      />
     );
   };
   // The card's breakdown: the match's points by component against the
@@ -7728,126 +7754,122 @@ function MyTeamPanel({ ev, onOpenSettings }) {
       </div>
     </div>
   );
+  const vsExpected = Math.round((Number(actualTotal) - Number(expectedSoFar)) * 10) / 10;
+  const placementText = key.placement != null ? `${Number(key.placement).toLocaleString()} / ${Number(key.league_size || 0).toLocaleString()}` : null;
+  const identical = keyRows.find((r) => /identical/i.test(String(r.label || "")));
+  const headOdds = [
+    ["Placement", placementText || "-", false],
+    ["Points", actualTotal, true],
+    ["Expected", fmt1(expectedSoFar), false],
+    ["Vs expected", signed(vsExpected), false, vsExpected < 0 ? " neg" : vsExpected > 0 ? " pos" : ""],
+    ["After round", hasPrediction ? fmt1(endOfRound) : actualTotal, false],
+    ...(identical ? [["Identical", identical.value, false]] : []),
+  ];
+  const oddsBlock = (rows) => (
+    <div className="event-team-odds">
+      {rows.map(([label, v, accent, tone]) => (
+        <div className={`event-team-odd${accent ? " accent" : ""}`} key={label}>
+          <span className="event-team-odd-label">{label}</span>
+          <span className={`event-team-odd-value${tone || ""}`}>{v}</span>
+        </div>
+      ))}
+    </div>
+  );
   return (
     <div className="stack">
       <Section title={report.team?.team_name || "My Team"}>
-        <div className="mt-lineup">
-          {players.map((p) => {
-            const n = nextLine(p);
-            const live = Boolean(p.in_match || n?.live);
-            const x = p.expected || null;
-            return (
-              <div className={`mt-card${live ? " live" : ""} level-${p.level || "none"}`} key={p.player_id || p.name}>
-                <div className={`mt-role${p.role ? "" : " none"}`}>{p.role || "No role"}</div>
-                <div className="mt-photo-wrap">
-                  <PlayerPhoto playerId={p.player_id} name={p.name} size={112} className="mt-photo" />
-                  {p.hltv_team_id ? <TeamLogo hltvTeamId={p.hltv_team_id} name={p.team} size={28} className="mt-card-logo" /> : null}
-                  {live && <div className="mt-inmatch">In match</div>}
+        <div className="event-team-rows">
+          <div className="stack combo-team mt-team">
+            <div className="event-team-row">
+              <div className="event-team-head">
+                <div className="event-team-headtext">
+                  <span className="event-team-name">Lineup</span>
+                  {oddsBlock(headOdds)}
                 </div>
-                <div className="mt-name">{p.name}</div>
-                <div className="mt-team">{p.team || ""}</div>
-                <div className={`mt-points${Number(p.points) < 0 ? " neg" : ""}`}>{p.points ?? 0} points</div>
-                {x && x.so_far != null && Number(x.so_far_rounds || 0) > 0 ? (
-                  <div className="mt-expected">
-                    <span className="mt-scope">exp. so far</span> {fmt1(x.so_far)}
-                  </div>
-                ) : (
-                  <div className="mt-expected" />
-                )}
-                <div className="mt-next">
-                  {n ? (
-                    <>
-                      <div className="mt-next-when">{n.when || ""}</div>
-                      <div className="mt-next-opp">
-                        vs. {n.opp}
-                        {n.bo ? <span className="muted"> · Bo{n.bo}</span> : null}
-                      </div>
-                      {p.next_match?.predicted ? (
-                        <div className="mt-next-pred">
-                          <span className="mt-scope">exp. this match</span> {fmt1(p.next_match.predicted.total)}
-                        </div>
-                      ) : null}
-                    </>
-                  ) : (
-                    <div className="mt-next-none">No upcoming match</div>
-                  )}
-                </div>
-                <div className={`mt-booster${p.booster ? " assigned" : ""}`}>{p.booster || "No booster"}</div>
               </div>
-            );
-          })}
-        </div>
-      </Section>
-      <div className="mt-overview">
-        <div className="card sub mt-box">
-          <h3>Key numbers</h3>
-          <div className="mt-rows">
-            {keyRows.map((r) => (
-              <div className="mt-row" key={r.label}>
-                <span className="mt-row-label">{r.label}</span>
-                <span className="mt-row-value">{r.value}</span>
+              <div className="event-team-players">
+                {players.map((p) => {
+                  const n = nextLine(p);
+                  const live = Boolean(p.in_match || n?.live);
+                  const x = p.expected || null;
+                  const a = p.actual || {};
+                  const playedAny = Number(a.matches || 0) > 0;
+                  const soFar = x && x.so_far != null && Number(x.so_far_rounds || 0) > 0 ? Number(x.so_far) : null;
+                  return (
+                    <PlayerValueCard
+                      key={p.player_id || p.name}
+                      className={live ? "pvc-live" : ""}
+                      playerId={p.player_id}
+                      name={p.name}
+                      roleId={p.role ? roleIdFromName(p.role) : null}
+                      roleName={p.role || null}
+                      total={signed(p.points ?? 0)}
+                      totalClass={Number(p.points) < 0 ? "neg" : ""}
+                      value={soFar != null ? Number(p.points || 0) - soFar : null}
+                      stats={[
+                        ["Rating", a.rating_points],
+                        ["Team", a.team_points],
+                        ["Role", a.role_points],
+                        ["Boost", a.booster_points],
+                      ].map(([l, v]) => [l, playedAny ? signed(v) : "-", Number(v) < 0 ? "neg" : ""])}
+                      foot={
+                        <>
+                          <span className="pvc-next">
+                            {n ? (
+                              <>
+                                {live ? <b className="pvc-live-tag">In match</b> : <span className="pvc-when">{n.when}</span>}
+                                <span>
+                                  vs {n.opp}
+                                </span>
+                                {p.next_match?.predicted ? <span className="pvc-exp">exp {fmt1(p.next_match.predicted.total)}</span> : null}
+                              </>
+                            ) : (
+                              <span className="muted">No upcoming match</span>
+                            )}
+                          </span>
+                          <span className={`pvc-booster${p.booster ? " on" : ""}`}>{p.booster || "No booster"}</span>
+                        </>
+                      }
+                    />
+                  );
+                })}
               </div>
-            ))}
-          </div>
-        </div>
-        <div className="card sub mt-box">
-          <h3>Model</h3>
-          <div className="mt-rows">
-            <div className="mt-row">
-              <span className="mt-row-label">Points</span>
-              <span className="mt-row-value">{actualTotal}</span>
-            </div>
-            <div className="mt-row">
-              <span className="mt-row-label">Expected so far</span>
-              <span className="mt-row-value">{fmt1(report.expected_so_far != null ? report.expected_so_far : report.expected_total)}</span>
-            </div>
-            <div className="mt-row">
-              <span className="mt-row-label">Against expectation</span>
-              <span className={`mt-row-value${Number(actualTotal) - Number(expectedSoFar) < 0 ? " neg" : " pos"}`}>{signed(Math.round((Number(actualTotal) - Number(expectedSoFar)) * 10) / 10)}</span>
-            </div>
-            <div className="mt-row">
-              <span className="mt-row-label">Expected after this round</span>
-              <span className="mt-row-value">{hasPrediction ? fmt1(endOfRound) : actualTotal}</span>
             </div>
           </div>
         </div>
         {(report.messages || []).length > 0 && (
-          <div className="card sub mt-box">
-            <h3>Messages</h3>
-            <div className="mt-messages">
-              {report.messages.map((msg, i) => (
-                <div className="mt-message" key={i}>
-                  {messageWithPoints(String(msg))}
-                </div>
-              ))}
-            </div>
+          <div className="mt-msg-list">
+            {report.messages.map((msg, i) => (
+              <div className="mt-msg" key={i}>
+                {messageWithPoints(String(msg))}
+              </div>
+            ))}
           </div>
         )}
-      </div>
+      </Section>
       {(report.rounds || []).length > 0 && (
         <Section title="Round by round">
-          <div className="mt-rounds">
+          <div className="event-team-rows">
             {report.rounds.map((r) => {
               const cards = Array.isArray(r.players) ? r.players : [];
+              const tba = r.status === "TBA";
+              const diff = r.difference;
               return (
-                <div className={`mt-round${r.status === "LIVE" ? " live" : ""}`} key={r.name}>
-                  <div className="mt-round-head">
-                    <span className="mt-round-name">{r.name}</span>
-                  </div>
-                  {cards.length > 0 && <div className="mt-tracker">{cards.map((t, i) => trackCard(t, i))}</div>}
-                  <div className="mt-round-foot">
-                    {[
-                      ["Round expected", r.expected_total != null ? fmt1(r.expected_total) : "-", ""],
-                      ["Round points", r.status === "TBA" ? "-" : signed(r.subtotal), r.difference != null ? diffClass(r.difference) : ""],
-                      ["Placement", r.placement != null ? `${Number(r.placement).toLocaleString()} / ${Number(key.league_size || 0).toLocaleString()}` : "-", ""],
-                      ["Total points", r.status === "TBA" ? "-" : r.total ?? "-", " strong"],
-                      ["Total expected", r.running_expected_parts && r.running_expected_parts.total != null ? fmt1(r.running_expected_parts.total) : "-", ""],
-                    ].map(([label, v, cls]) => (
-                      <div className={`mt-round-num${cls}`} key={label}>
-                        <span className="mt-round-num-value">{v}</span>
-                        <span className="mt-round-num-label">{label}</span>
+                <div className={`stack combo-team mt-team${r.status === "LIVE" ? " live" : ""}`} key={r.name}>
+                  <div className="event-team-row">
+                    <div className="event-team-head">
+                      <div className="event-team-headtext">
+                        <span className="event-team-name">{r.name}</span>
+                        {oddsBlock([
+                          ["Expected", r.expected_total != null ? fmt1(r.expected_total) : "-", false],
+                          ["Points", tba ? "-" : signed(r.subtotal), true],
+                          ["Vs expected", diff != null && !tba ? signed(Math.round(Number(diff) * 10) / 10) : "-", false, diff == null || tba ? "" : Number(diff) < 0 ? " neg" : Number(diff) > 0 ? " pos" : ""],
+                          ["Placement", r.placement != null ? `${Number(r.placement).toLocaleString()} / ${Number(key.league_size || 0).toLocaleString()}` : "-", false],
+                          ["Total", tba ? "-" : r.total ?? "-", false],
+                        ])}
                       </div>
-                    ))}
+                    </div>
+                    <div className="event-team-players">{cards.map((t, i) => trackCard(t, i))}</div>
                   </div>
                 </div>
               );
@@ -7857,7 +7879,7 @@ function MyTeamPanel({ ev, onOpenSettings }) {
       )}
       {(report.rounds || []).every((r) => !(Array.isArray(r.players) && r.players.length)) && tracker.length > 0 && (
         <Section title="Player tracker">
-          <div className="mt-tracker">{tracker.map((t, i) => trackCard(t, i))}</div>
+          <div className="event-team-players">{tracker.map((t, i) => trackCard(t, i))}</div>
         </Section>
       )}
       {matchRow && <MatchDetailModal row={matchRow} teams={teamRows} players={[]} onClose={() => setMatchRow(null)} />}
@@ -7990,7 +8012,9 @@ function BoosterPanel({ ev, onOpenSettings }) {
           </button>
         </div>
         {error && <span className="pill warn">{error}</span>}
-        <table className="bp-table">
+        <div className="db-section">
+        <div className="value-table-frame">
+        <table className="value-table db-table bp-vt">
           <thead>
             <tr>
               <th>Player</th>
@@ -8011,9 +8035,9 @@ function BoosterPanel({ ev, onOpenSettings }) {
               return (
                 <tr key={p.player_id || p.name} className={p.change ? "change" : ""}>
                   <td>
-                    <div className="table-player-cell">
-                      <PlayerPhoto playerId={p.player_id} name={p.name} size={28} />
-                      <strong>{p.name}</strong>
+                    <div className="value-table-player">
+                      <PlayerPhoto playerId={p.player_id} name={p.name} size={46} />
+                      <span className="value-table-name">{p.name}</span>
                     </div>
                   </td>
                   <td>
@@ -8035,11 +8059,11 @@ function BoosterPanel({ ev, onOpenSettings }) {
                       <span className="muted">No upcoming match</span>
                     )}
                   </td>
-                  <td>{a?.name ? <span className={`pill${p.change ? "" : " ok"}`}>{a.name}</span> : <span className="muted">-</span>}</td>
-                  <td>{s?.name ? <span className={`pill${p.change ? " caution" : " ok"}`}>{s.name}</span> : <span className="muted">-</span>}</td>
+                  <td>{a?.name ? <span className="pvc-booster on">{a.name}</span> : <span className="muted">-</span>}</td>
+                  <td>{s?.name ? <span className={`pvc-booster on${p.change ? " change" : ""}`}>{s.name}</span> : <span className="muted">-</span>}</td>
                   <td className="num">{s ? pct(s.rate) : "-"}</td>
                   <td className="num">{s ? pct(s.match_rate != null ? s.match_rate : s.rate) : "-"}</td>
-                  <td className="num">{s ? fmt1(s.expected) : "-"}</td>
+                  <td className="num strong">{s ? fmt1(s.expected) : "-"}</td>
                   <td className="tight">
                     {p.change && (
                       <button className="secondary" onClick={() => applyOne(p)} disabled={Boolean(busy)}>
@@ -8052,6 +8076,8 @@ function BoosterPanel({ ev, onOpenSettings }) {
             })}
           </tbody>
         </table>
+        </div>
+        </div>
       </Section>
     </div>
   );
@@ -8089,13 +8115,15 @@ function FieldImportStrip({ eventId }) {
   const full = st.running && st.kind !== "match";
   const stored = Number(full ? Math.max(st.found || 0, st.teams_stored || 0) : st.teams_stored || 0);
   const size = Number(st.league_size || 0);
+  // a finished read says nothing: the strip shows only while one runs
+  if (!st.running) return null;
   const bar = (done, total) => (
     <div className="progress">
       <div className="progress-bar determinate" style={{ width: `${total > 0 ? Math.min(100, (done / total) * 100) : 0}%` }} />
     </div>
   );
   return (
-    <div className="card sub field-import">
+    <div className="field-import">
       <div className="field-import-row">
         <span className="field-import-label">Teams imported</span>
         <strong>{stored.toLocaleString()}</strong>
@@ -8123,7 +8151,7 @@ function LeaderboardPanel({ ev }) {
   return (
     <div className="stack">
       {ev?.status !== "finished" && <FieldImportStrip eventId={ev?.event_id} />}
-      <div className="tab-bar small">
+      <div className="tab-bar small seg">
         {[
           ["players", "Players"],
           ["teams", "Teams"],
@@ -8215,10 +8243,10 @@ function TeamLeaderboard({ ev }) {
     const cls = `row-link${r.mine || mineIds.has(r.team_id) ? " team-lb-mine" : ""}${extra}`;
     return (
       <React.Fragment key={`${extra}-${r.team_id}`}>
-        <tr className={cls} onClick={() => setOpen(isOpen ? null : r.team_id)}>
+        <tr className={`clickable ${cls}`} onClick={() => setOpen(isOpen ? null : r.team_id)}>
           <td className="num">{n(r.place_now)}</td>
           <td>
-            <strong>{r.team_name}</strong>
+            <span className="value-table-name">{r.team_name}</span>
           </td>
           <td>
             <div className="team-lb-lineup">
@@ -8229,15 +8257,11 @@ function TeamLeaderboard({ ev }) {
               ))}
             </div>
           </td>
-          <td className="num">
-            <strong>{n(r.points)}</strong>
-          </td>
+          <td className="num">{n(r.points)}</td>
           {!done && (
             <>
               <td className="num">{f1(r.expected_left)}</td>
-              <td className="num">
-                <strong className="team-lb-final">{f1(r.expected_final)}</strong>
-              </td>
+              <td className="num strong">{f1(r.expected_final)}</td>
               <td className="num">{n(r.place_expected)}</td>
             </>
           )}
@@ -8287,8 +8311,9 @@ function TeamLeaderboard({ ev }) {
       {error && <span className="pill warn">{error}</span>}
       {data ? (
         <>
-          <ComboPager page={page} pageSize={TEAM_LB_PAGE} total={data.total} onPage={setPage} />
-          <table className={`bp-table lb-table team-lb${loading ? " loading" : ""}`}>
+          <div className="db-section">
+          <div className="value-table-frame">
+          <table className={`value-table db-table lb-vt team-lb${loading ? " loading" : ""}`}>
             <thead>
               <tr>
                 {head("Place", "place_now", { num: true, asc: true })}
@@ -8305,7 +8330,9 @@ function TeamLeaderboard({ ev }) {
               {(data.rows || []).map((r) => row(r))}
             </tbody>
           </table>
+          </div>
           <ComboPager page={page} pageSize={TEAM_LB_PAGE} total={data.total} onPage={setPage} />
+          </div>
         </>
       ) : !error ? (
         <p className="muted">Loading...</p>
@@ -8420,92 +8447,72 @@ function PlayerLeaderboard({ ev }) {
     </SortHeader>
   );
   const bestPlayers = best?.players || [];
-  const slotCount = bestPlayers.reduce((n, p) => Math.max(n, (p.matches || []).length), 0);
-  const slots = Array.from({ length: slotCount }, (_, i) => i);
   return (
     <div className="stack">
       {openRow && openRow.breakdown ? <LeaderboardPlayerModal p={openRow} teamIds={teamIds} onClose={() => setOpenId(null)} /> : null}
       {bestPlayers.length > 0 ? (
         <Section title="Best Team">
-          <table className="bp-table lb-table">
-            <thead>
-              <tr>
-                <th>Player</th>
-                <th>Team</th>
-                <th className="num">Price</th>
-                <th>Role</th>
-                {slots.map((i) => (
-                  <th key={i}>{i + 1}</th>
-                ))}
-                <th className="num">Total</th>
-              </tr>
-            </thead>
-            <tbody>
-              {bestPlayers.map((p) => (
-                <tr key={p.player_id}>
-                  <td>
-                    <div className="table-player-cell">
-                      <PlayerPhoto playerId={p.player_id} name={p.name} size={28} />
-                      <strong>{p.name}</strong>
+          <div className="event-team-rows">
+            <div className="stack combo-team">
+              <div className="event-team-row">
+                <div className="event-team-head">
+                  <div className="event-team-headtext">
+                    <span className="event-team-name">{signed(best.total)} points</span>
+                    <div className="event-team-odds">
+                      {[
+                        ["Cost", `$${Math.round(Number(best.cost || 0) / 1000)}k`, false],
+                        ["Rating", signed(best.rating_points), false],
+                        ["Win", signed(best.win_points), false],
+                        ["Role", signed(best.role_points), false],
+                        ["Boosters", signed(best.booster_points), false],
+                        ["Total", signed(best.total), true],
+                      ].map(([label, v, accent]) => (
+                        <div className={`event-team-odd${accent ? " accent" : ""}`} key={label}>
+                          <span className="event-team-odd-label">{label}</span>
+                          <span className="event-team-odd-value">{v}</span>
+                        </div>
+                      ))}
                     </div>
-                  </td>
-                  <td>
-                    <div className="table-player-cell">
-                      <TeamLogo hltvTeamId={p.hltv_team_id} name={p.team} size={20} />
-                      <span>{p.team}</span>
-                    </div>
-                  </td>
-                  <td className="num">{Number(p.price || 0).toLocaleString()}</td>
-                  <td>
-                    {p.role_name ? (
-                      <span>
-                        {p.role_name} <span className="muted">{signed(p.role_points)}</span>
-                      </span>
-                    ) : (
-                      <span className="muted">-</span>
-                    )}
-                  </td>
-                  {slots.map((i) => {
-                    const m = (p.matches || [])[i];
-                    return (
-                      <td className="lb-slot" key={i}>
-                        {m ? (
-                          <>
-                            <span className="lb-slot-opp">vs {m.opponent}</span>
-                            {m.booster ? (
-                              <span>
-                                {m.booster} <span className="muted">+5</span>
-                              </span>
-                            ) : (
-                              <span className="muted">-</span>
-                            )}
-                          </>
-                        ) : null}
-                      </td>
-                    );
-                  })}
-                  <td className="num">
-                    <strong>{signed(p.total)}</strong>
-                  </td>
-                </tr>
-              ))}
-              <tr className="total">
-                <td>Total</td>
-                <td />
-                <td className="num">{Number(best.cost || 0).toLocaleString()}</td>
-                <td>{signed(best.role_points)}</td>
-                {slotCount > 0 ? <td className="lb-slot" colSpan={slotCount}>{signed(best.booster_points)}</td> : null}
-                <td className="num">
-                  <strong>{signed(best.total)}</strong>
-                </td>
-              </tr>
-            </tbody>
-          </table>
+                  </div>
+                </div>
+                <div className="event-team-players">
+                  {bestPlayers.map((p) => (
+                    <PlayerValueCard
+                      key={p.player_id}
+                      playerId={p.player_id}
+                      name={p.name}
+                      price={p.price}
+                      roleId={roleIdFromName(p.role_name)}
+                      roleName={p.role_name || null}
+                      total={signed(p.total)}
+                      stats={[
+                        ["Rating", p.rating_points],
+                        ["Win", p.win_points],
+                        ["Role", p.role_points],
+                        ["Boost", p.booster_points],
+                      ].map(([l, v]) => [l, signed(v), Number(v) < 0 ? "neg" : ""])}
+                      foot={
+                        <span className="pvc-boosts">
+                          {(p.matches || []).map((m, i) => (
+                            <span key={i}>
+                              <span className="muted">vs {m.opponent}</span> <span className={`pvc-booster${m.booster ? " on" : ""}`}>{m.booster || "-"}</span>
+                            </span>
+                          ))}
+                        </span>
+                      }
+                    />
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
         </Section>
       ) : null}
       <Section title="Leaderboard">
       {error && <span className="pill warn">{error}</span>}
-      <table className="bp-table lb-table">
+      <div className="db-section">
+      <div className="value-table-frame">
+      <table className="value-table db-table lb-vt">
         <thead>
           <tr>
             {head("Player", "name", { asc: true })}
@@ -8524,23 +8531,23 @@ function PlayerLeaderboard({ ev }) {
         </thead>
         <tbody>
           {sorted.map((p) => (
-            <tr key={p.player_id} className={p.breakdown ? "row-link" : ""} onClick={() => p.breakdown && setOpenId(p.player_id)}>
+            <tr key={p.player_id} className={p.breakdown ? "clickable" : ""} onClick={() => p.breakdown && setOpenId(p.player_id)}>
               <td>
-                <div className="table-player-cell">
-                  <PlayerPhoto playerId={p.player_id} name={p.name} size={28} />
-                  <strong>{p.name}</strong>
+                <div className="value-table-player">
+                  <PlayerPhoto playerId={p.player_id} name={p.name} size={46} />
+                  <span className="value-table-name">{p.name}</span>
                 </div>
               </td>
               <td>
-                <div className="table-player-cell">
-                  <TeamLogo hltvTeamId={p.hltv_team_id} name={p.team} size={20} />
+                <div className="value-table-team">
+                  <TeamLogo hltvTeamId={p.hltv_team_id} name={p.team} size={22} />
                   <span>{p.team}</span>
                 </div>
               </td>
               {field ? (
-                <td className="num">
+                <td className="num lb-owned">
                   {Number(p.owned || 0).toLocaleString()}
-                  {data.field.teams > 0 ? <span className="muted"> {Math.round((100 * Number(p.owned || 0)) / Number(data.field.teams))}%</span> : null}
+                  {data.field.teams > 0 ? <span className="muted">{Math.round((100 * Number(p.owned || 0)) / Number(data.field.teams))}%</span> : null}
                 </td>
               ) : null}
               <td className="num">
@@ -8575,13 +8582,13 @@ function PlayerLeaderboard({ ev }) {
                   )}
                 </td>
               ) : null}
-              <td className="num">
-                <strong>{p.matches > 0 ? signed(p.total) : "-"}</strong>
-              </td>
+              <td className="num strong">{p.matches > 0 ? signed(p.total) : "-"}</td>
             </tr>
           ))}
         </tbody>
       </table>
+      </div>
+      </div>
       </Section>
     </div>
   );
@@ -13944,56 +13951,25 @@ function GroupsTab({
                           const name = playerNameById[Number(pid)] || String(pid);
                           const included = includeSet.has(Number(pid));
                           const excluded = excludeSet.has(Number(pid));
+                          const val = valueByPid[Number(pid)];
                           return (
-                            <div
-                              className={`event-player-card clickable${excluded ? " exc" : included ? " inc" : ""}`}
+                            <PlayerValueCard
                               key={pid}
+                              className={excluded ? "exc" : included ? "inc" : ""}
                               onClick={() => openGroupPlayer({ player_id: Number(pid), name, team_id: Number(tid) })}
-                            >
-                              <PlayerPhoto playerId={Number(pid)} name={name} size={52} />
-                              <div className="event-player-headline">
-                                <div className="event-player-name">{name}</div>
-                                {valueByPid[Number(pid)] && (
-                                  <div className="event-player-price combo-price">
-                                    ${Math.round(Number(valueByPid[Number(pid)].price || 0) / 1000)}k
-                                  </div>
-                                )}
-                              </div>
-                              {comps.role_id != null && (
-                                <div className="event-player-role">
-                                  <RoleBadge roleId={comps.role_id} size={30} />
-                                  <span>{ROLE_NAMES[comps.role_id] || `Role ${comps.role_id}`}</span>
-                                </div>
-                              )}
-                              <div className="event-player-rating">{total.toFixed(2)}</div>
-                              <div className="event-player-stats ev-mini">
-                                {[
-                                  ["Rating", comps.rating_points_total],
-                                  ["Win", comps.win_points_total],
-                                  ["Role", comps.role_points_total],
-                                  ["Boost", comps.booster_points_total],
-                                ].map(([label, value]) => (
-                                  <div className="event-player-stat" key={label}>
-                                    <div className="event-player-mini">{Number(value || 0).toFixed(1)}</div>
-                                    <div className="event-player-stat-label">{label}</div>
-                                  </div>
-                                ))}
-                              </div>
-                              {valueByPid[Number(pid)] && (
-                                <div
-                                  className={`event-player-value${
-                                    Number(valueByPid[Number(pid)].distance) < -0.005
-                                      ? " neg"
-                                      : Number(valueByPid[Number(pid)].distance) > 0.005
-                                        ? " pos"
-                                        : ""
-                                  }`}
-                                >
-                                  {Number(valueByPid[Number(pid)].distance) >= 0 ? "+" : ""}
-                                  {Number(valueByPid[Number(pid)].distance || 0).toFixed(1)}
-                                </div>
-                              )}
-                            </div>
+                              playerId={Number(pid)}
+                              name={name}
+                              price={val ? val.price : null}
+                              roleId={comps.role_id}
+                              total={total.toFixed(2)}
+                              value={val ? Number(val.distance || 0) : null}
+                              stats={[
+                                ["Rating", Number(comps.rating_points_total || 0).toFixed(1)],
+                                ["Win", Number(comps.win_points_total || 0).toFixed(1)],
+                                ["Role", Number(comps.role_points_total || 0).toFixed(1)],
+                                ["Boost", Number(comps.booster_points_total || 0).toFixed(1)],
+                              ]}
+                            />
                           );
                         })}
                       </div>

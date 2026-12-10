@@ -4794,3 +4794,56 @@ button:disabled {
 .t20-strip { display: inline-grid; grid-template-columns: repeat(20, 7px); gap: 1px; vertical-align: middle; }
 .t20-cell { height: 14px; background: rgba(var(--rgb-ff6b1a), var(--a, 0)); box-shadow: inset 0 0 0 1px rgba(143, 163, 191, 0.12); }
 .t20-cell.pick { box-shadow: inset 0 0 0 2px var(--c-f2f5f9); }
+
+/* Shared player card (PlayerValueCard) on the Live pages: a result line in
+   place of the role, a foot line under the components (next match, booster),
+   pending figures in steel for a match still to come */
+.event-player-card:has(> .ev-mini) > .pvc-foot {
+  grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  margin-top: 8px; padding-top: 7px; border-top: 1px solid var(--c-2c3441);
+  font-size: 12.5px; color: var(--c-8fa3bf); min-width: 0;
+}
+.pvc-next { display: inline-flex; align-items: baseline; gap: 8px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pvc-when { color: var(--c-e9edf3); font-variant-numeric: tabular-nums; }
+.pvc-exp { color: var(--c-ff8a47); font-variant-numeric: tabular-nums; }
+.pvc-live-tag { color: var(--c-3ee07a); font-family: var(--display); font-stretch: condensed; text-transform: uppercase; letter-spacing: 0.06em; }
+.pvc-booster {
+  font-family: var(--display); font-stretch: condensed; text-transform: uppercase; letter-spacing: 0.05em;
+  font-size: 12.5px; font-weight: 700; color: var(--c-6f819e); white-space: nowrap;
+}
+.pvc-booster.on { color: var(--c-ff8a47); }
+.pvc-booster.change { color: var(--c-fbbf24); }
+.pvc-boosts { display: flex; flex-wrap: wrap; gap: 4px 12px; min-width: 0; }
+.event-player-card:has(> .ev-mini) > .pvc-sub { font-size: 13px; color: var(--c-c6d0dc); }
+.pvc-result { display: inline-flex; align-items: center; gap: 6px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pvc-result.won { color: var(--c-3ee07a); }
+.pvc-result.lost { color: var(--c-fca5a5); }
+.event-player-card .event-player-rating.neg { color: var(--val-neg); }
+.event-player-card .event-player-rating.pvc-pending,
+.event-player-card .event-player-mini.pvc-pending { color: var(--c-8fa3bf); }
+.event-player-card.pvc-live { box-shadow: inset 0 0 0 1px var(--c-3ee07a); }
+.event-team-odd-value.pos { color: var(--val-pos); }
+.event-team-odd-value.neg { color: var(--val-neg); }
+.combo-team.mt-team.live .event-team-row { border-left-color: var(--c-3ee07a); }
+/* HLTV's messages: plain lines on an orange tick, no box */
+.mt-msg-list { display: flex; flex-direction: column; gap: 6px; margin-top: 16px; }
+.mt-msg { padding: 4px 0 4px 12px; border-left: 2px solid var(--c-ff6b1a); color: var(--c-c6d0dc); font-size: 14px; }
+/* Leaderboard / Boosters tables in the Database style: columns size to content */
+.value-table.lb-vt, .value-table.bp-vt { table-layout: auto; }
+.lb-vt th, .bp-vt th { white-space: nowrap; }
+.lb-vt td.num, .bp-vt td.num { white-space: nowrap; }
+.lb-vt td.pos { color: var(--val-pos); }
+.lb-vt td.neg { color: var(--val-neg); }
+.lb-owned .muted { display: block; font-size: 12px; }
+/* the league read: a bare line and bar while it runs */
+.field-import { display: flex; flex-direction: column; gap: 6px; }
+.field-import .progress-bar.determinate { background: var(--c-ff6b1a); }
+/* keyboard focus on a section tab: the label turns orange, no box */
+.tab-bar.small .tab:focus-visible { outline: none; color: var(--c-ff8a47); }
+/* the foot sits beside the full-height photo, a line each for the match and the booster */
+.event-player-card:has(> .ev-mini) > .pvc-foot { grid-column: 2 / -1; flex-direction: column; align-items: flex-start; gap: 3px; }
+.event-player-card:has(> .ev-mini) > .pvc-foot > * { max-width: 100%; }
+/* a round with fewer than five cards keeps them at a fifth of the row */
+.mt-team .event-team-players > .event-player-card { flex: 0 1 calc((100% - 40px) / 5); }
+.pvc-result.won { color: var(--val-pos); }
+.pvc-result.lost { color: var(--val-neg); }

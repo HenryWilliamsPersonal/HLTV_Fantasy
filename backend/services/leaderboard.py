@@ -36,6 +36,10 @@ WIN_POINTS = 6.0
 LOSS_POINTS = -3.0
 
 _LOCK = threading.Lock()
+_CACHE: Dict[int, Dict[str, Any]] = {}  # event_id -> {"key", "at", "value"}
+# Rosters, prices and player names are not in the key; a built board is
+# rebuilt at most this old.
+CACHE_MAX_AGE = 600.0
 _INFLIGHT: Set[int] = set()  # events whose missing scoreboards are being read
 _FAILED: Dict[int, float] = {}  # match_id -> when its page read last failed (retry after a while)
 _RETRY_AFTER = 900.0
@@ -187,6 +191,30 @@ def event_leaderboard(event_id: int, fetch_missing: bool = True) -> Dict[str, An
     boards = _scoreboards([int(m["match_id"]) for m in finished])
     missing = [m for m in finished if int(m["match_id"]) not in boards]
 
+    if missing and fetch_missing:
+        with _LOCK:
+            start = eid not in _INFLIGHT
+            if start:
+                _INFLIGHT.add(eid)
+        if start:
+            name = str(entry.get("name") or (get_event_detail(eid) or {}).get("name") or "")
+            threading.Thread(target=_read_missing, args=(eid, missing, team_names, name), name=f"leaderboard-{eid}", daemon=True).start()
+
+    # cached per results, stored scoreboards, stored field and engine run
+    from backend.routes.groups import _GROUPS_STATE
+    from backend.services import fantasy_field
+
+    st = fantasy_field.status(eid)
+    key = (
+        tuple((int(m["match_id"]), int(m["winner"]), m.get("score_a"), m.get("score_b"), str(m.get("date") or ""), m.get("a"), m.get("b")) for m in finished),
+        tuple(sorted(boards)), tuple(sorted(teams)),
+        st.get("teams_stored"), st.get("stored_at"), (_GROUPS_STATE.load(key=eid) or {}).get("updated_at"),
+    )
+    with _LOCK:
+        hit = _CACHE.get(eid)
+    if hit and hit["key"] == key and time.time() - hit["at"] < CACHE_MAX_AGE:
+        return hit["value"]
+
     # every player the event lists, with 0 until he plays
     detail = get_event_detail(eid) or {}
     price_of: Dict[int, Any] = {}
@@ -237,9 +265,7 @@ def event_leaderboard(event_id: int, fetch_missing: bool = True) -> Dict[str, An
     # rating and team points per player replace the computed ones, plus how
     # many teams own him and the team where he scored most — with its role
     # and the boosters it used on him, match by match.
-    from backend.services import fantasy_field
-
-    field = fantasy_field.player_summary(eid) if fantasy_field.status(eid).get("teams_stored") else None
+    field = fantasy_field.player_summary(eid) if st.get("teams_stored") else None
     field_players = (field or {}).get("players") or {}
     facts = (fantasy_field.match_facts(eid).get("players") or {}) if field else {}
     expect = _expectations(eid)
@@ -278,17 +304,7 @@ def event_leaderboard(event_id: int, fetch_missing: bool = True) -> Dict[str, An
     for i, row in enumerate(players, start=1):
         row["rank"] = i
 
-    if missing and fetch_missing:
-        with _LOCK:
-            start = eid not in _INFLIGHT
-            if start:
-                _INFLIGHT.add(eid)
-        if start:
-            threading.Thread(
-                target=_read_missing, args=(eid, missing, team_names, str(entry.get("name") or detail.get("name") or "")),
-                name=f"leaderboard-{eid}", daemon=True,
-            ).start()
-    return {
+    value = {
         "event_id": eid,
         "players": players,
         "matches_scored": len(finished) - len(missing),
@@ -297,3 +313,6 @@ def event_leaderboard(event_id: int, fetch_missing: bool = True) -> Dict[str, An
         "field": {k: (field or {}).get(k) for k in ("teams", "league_size", "read_at", "running")} if field else None,
         "read_at": time.time(),
     }
+    with _LOCK:
+        _CACHE[eid] = {"key": key, "at": time.time(), "value": value}
+    return value

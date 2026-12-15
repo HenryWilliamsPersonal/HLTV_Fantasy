@@ -172,6 +172,11 @@ const STAGE_SHORT = {
   grand_final: "Grand Final",
   bye_r3: "Bye R3",
   bye_r5: "Bye R5",
+  ub_r16: "UB R1",
+  ub_qf: "UB QF",
+  lb_r2: "LB R2",
+  lb_r3: "LB R3",
+  bye_r7: "Bye R7",
 };
 const STAGE_FULL = {
   round_of_32: "Round of 32",
@@ -190,6 +195,11 @@ const STAGE_FULL = {
   grand_final: "Grand final",
   bye_r3: "Round 3 bye",
   bye_r5: "Round 5 bye",
+  ub_r16: "Upper round 1",
+  ub_qf: "Upper quarter-finals",
+  lb_r2: "Lower round 2",
+  lb_r3: "Lower round 3",
+  bye_r7: "Round 7 bye",
 };
 
 // booster_sprites.png — 5x4 (18 icons, last two cells empty), booster-id order
@@ -3627,7 +3637,30 @@ const DOUBLE8_MATCH_TITLE = {
   lb_sf_2: "LB SF 2",
   lb_final: "LB Final",
   cons_final: "Cons. Final",
+  ...Object.fromEntries([1, 2, 3, 4, 5, 6, 7, 8].map((i) => [`ub_r16_${i}`, `UB ${i}`])),
+  ...Object.fromEntries([1, 2, 3, 4].map((i) => [`ub_qf_${i}`, `UB QF ${i}`])),
+  lb_r1_3: "LB 3",
+  lb_r1_4: "LB 4",
+  ...Object.fromEntries([1, 2, 3, 4].map((i) => [`lb_r2_${i}`, `LB R2 ${i}`])),
+  lb_r3_1: "LB R3 1",
+  lb_r3_2: "LB R3 2",
 };
+// The 16-team double elimination (stage_formats.double16_spec)
+const DOUBLE16_UPPER_ROUNDS = [
+  ["ub_r16", [1, 2, 3, 4, 5, 6, 7, 8].map((i) => `ub_r16_${i}`), false],
+  ["ub_qf", [1, 2, 3, 4].map((i) => `ub_qf_${i}`), false],
+  ["ub_sf", ["ub_sf_1", "ub_sf_2"], false],
+  ["ub_final", ["ub_final"], false],
+  ["grand_final", ["grand_final"], true],
+];
+const DOUBLE16_LOWER_ROUNDS = [
+  ["lb_r1", [1, 2, 3, 4].map((i) => `lb_r1_${i}`), false],
+  ["lb_r2", [1, 2, 3, 4].map((i) => `lb_r2_${i}`), true],
+  ["lb_r3", ["lb_r3_1", "lb_r3_2"], false],
+  ["lb_sf", ["lb_sf_1", "lb_sf_2"], true],
+  ["lb_final", ["lb_final"], false],
+  ["cons_final", ["cons_final"], true],
+];
 // Columns of each bracket: [stage, match keys, straight]. "straight" rounds
 // have one feeder card level with the card it feeds (no two-feeder bar).
 const DOUBLE8_UPPER_ROUNDS = [
@@ -11748,11 +11781,11 @@ function BracketLayout({ byStage, card, meta }) {
       <div className="group-brackets">
         <div>
           <div className="group-bracket-title">Upper bracket</div>
-          {columns(DOUBLE8_UPPER_ROUNDS)}
+          {columns(byStage.ub_r16 ? DOUBLE16_UPPER_ROUNDS : DOUBLE8_UPPER_ROUNDS)}
         </div>
         <div>
           <div className="group-bracket-title">Lower bracket</div>
-          {columns(DOUBLE8_LOWER_ROUNDS)}
+          {columns(byStage.ub_r16 ? DOUBLE16_LOWER_ROUNDS : DOUBLE8_LOWER_ROUNDS)}
         </div>
       </div>
     );
@@ -13906,7 +13939,7 @@ function GroupsTab({
                   const finalReach = reach.length > 0 ? Number(reach[lastRound] || 0) : null;
                   const earlyStop = Number(results.playoff?.stop_teams || 1) > 1;
                   const advance = Number(results.paths_summary?.advance?.[String(tid)] || 0);
-                  const finalKey = results.bracket?.kind === "double" ? "grand_final" : "final";
+                  const finalKey = String(results.bracket?.kind || "").startsWith("double") ? "grand_final" : "final";
                   const odds =
                     results.group_format === "swiss"
                       ? [
@@ -13915,7 +13948,7 @@ function GroupsTab({
                         ]
                       : results.group_format === "bracket"
                         ? [
-                            [results.bracket?.kind === "double" ? "Grand final" : "Final", Number(results.paths_summary?.stage_reach?.[String(tid)]?.[finalKey] || 0), false],
+                            [String(results.bracket?.kind || "").startsWith("double") ? "Grand final" : "Final", Number(results.paths_summary?.stage_reach?.[String(tid)]?.[finalKey] || 0), false],
                             ["Title", advance, true],
                           ]
                         : [[results.playoff ? "Playoffs" : "Qualify", qualify, false], ["Win group", first, false]];
@@ -13993,7 +14026,7 @@ function GroupsTab({
             {results && (
               <>
                 <div className="tab-bar small seg">
-                  {groupsTopSubtabs.map((sub) => (
+                  {groupsTopSubtabs.filter((sub) => !(sub.key === "completed" && results?.bracket?.kind === "double16")).map((sub) => (
                     <button
                       key={sub.key}
                       className={groupsTopSubtab === sub.key ? "tab active" : "tab"}

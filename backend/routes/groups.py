@@ -2471,6 +2471,8 @@ def _bake_bracket_event(event_id: int, detected: dict, trigger: str, started: fl
 
     event = get_event_detail(event_id) or {}
     kind = str(detected.get("kind") or "playoff")
+    if int(event_id) in stage_formats.EVENT_DE16:
+        return _bake_double16_event(event_id, trigger, started, refresh_inputs)
     try:
         auto = autofill_event_playoff(hltv_event_id=event.get("hltv_event_id"), fantasy_event_id=event_id)
     except Exception as exc:  # noqa: BLE001
@@ -2505,6 +2507,31 @@ def _bake_bracket_event(event_id: int, detected: dict, trigger: str, started: fl
     snapshot, inputs_meta = _event_inputs(event_id, ids, refresh=refresh_inputs)
     payload["inputs"] = inputs_meta
     return _finish_paths_bake(event_id, payload, snapshot, inputs_meta, started, {"kind": kind, "bracket": bracket_kind, "teams": len(ids), "third_place": third_place, "final_bo": final_bo})
+
+
+def _bake_double16_event(event_id: int, trigger: str, started: float, refresh_inputs: bool) -> Dict[str, Any]:
+    """An EVENT_DE16 event: every priced team in the sampled 16-team double
+    elimination, the draw random per sample (team_slots empty: unknown)."""
+    from backend.services import event_rosters, stage_formats
+
+    cfg = stage_formats.EVENT_DE16[int(event_id)]
+    with event_rosters.for_event(int(event_id)):
+        ids = sorted(int(t) for t in (event_rosters.rosters(int(event_id)) or {}).keys())
+    shared = [int(t) for t in cfg.get("shared") or [] if int(t) in ids]
+    try:
+        stage_formats.double16_spec(ids, 3, shared)
+    except ValueError as exc:
+        return {"status": "unsupported", "event_id": event_id, "reason": str(exc)}
+    payload = {
+        "groups": [ids], "group_format": "bracket", "combined_playoffs": False, "playoff_stop_teams": 1,
+        "playoff_third_place": False, "event_id": event_id,
+        "bracket": {"kind": "double16", "team_slots": [], "shared": shared, "third_place": False, "final_bo": 3,
+                    "samples": stage_formats.DE16_SAMPLES, "seed": stage_formats.DE16_SEED},
+        "baked": {"trigger": trigger, "at": started},
+    }
+    snapshot, inputs_meta = _event_inputs(event_id, ids, refresh=refresh_inputs)
+    payload["inputs"] = inputs_meta
+    return _finish_paths_bake(event_id, payload, snapshot, inputs_meta, started, {"kind": "double16", "teams": len(ids), "samples": stage_formats.DE16_SAMPLES})
 
 
 # Seed -> first-round slot order of a single-elimination bracket (1 v 8, 4 v 5,
@@ -2601,7 +2628,7 @@ def _paths_build(payload_or_results: dict, team_ids: List[int], prob_cache: Dict
         block = {"swiss": {**sw, "win_probs": win_probs, "records": swiss_engine.records(samples, team_ids)}}
         return paths, seeds, block
     br = dict(src.get("bracket") or {})
-    spec = stage_formats.bracket_spec(str(br.get("kind") or "single"), team_ids, bool(br.get("third_place")), int(br.get("final_bo") or 3))
+    spec = stage_formats.bracket_spec(str(br.get("kind") or "single"), team_ids, bool(br.get("third_place")), int(br.get("final_bo") or 3), br.get("shared"))
     if regenerate:
         win_probs = br.get("win_probs") or {}
         _prefill_prob_cache(prob_cache, team_ids, win_probs)
@@ -2674,7 +2701,7 @@ def _compute_paths_result(payload: dict, snapshot: Dict[str, Any], event_id: int
         "playoff_third_place": bool(payload.get("playoff_third_place")),
         "playoff_layout": None,
         "playoff": None,
-        "method": "swiss_monte_carlo" if fmt == "swiss" else "bracket_exact",
+        "method": "swiss_monte_carlo" if fmt == "swiss" else ("bracket_sampled" if (payload.get("bracket") or {}).get("kind") == "double16" else "bracket_exact"),
         "paths_summary": summary,
         "leader_odds": leader_role.stored(leader_odds),
         **block,
@@ -5930,6 +5957,8 @@ def query_groups_best_team_completed(payload: dict | None = None, event_id: Opti
         else:
             # a bracket: the picks (match key -> winner) name one enumerated outcome
             br = results.get("bracket") or {}
+            if str(br.get("kind") or "") == "double16":
+                raise HTTPException(status_code=400, detail="This event's bracket is sampled: no completed-bracket scoring")
             spec = stage_formats.bracket_spec(str(br.get("kind") or "single"), team_ids, bool(br.get("third_place")), int(br.get("final_bo") or 3))
             picks = {str(k): int(v) for k, v in (body.get("bracket_picks") or {}).items() if v}
             code = stage_formats.picks_to_code(spec, picks, team_ids)

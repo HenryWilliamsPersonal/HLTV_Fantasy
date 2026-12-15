@@ -9,6 +9,9 @@
   double  the 8-team double-elimination bracket (HLTV's routing, the two
           round byes padded with the real games' average): every outcome
           enumerated.
+  double16 the 16-team double-elimination bracket of one event (EVENT_DE16:
+          more priced teams than slots, the seeding unknown): sampled with a
+          random draw per sample, every team valued as if it qualified.
 """
 from __future__ import annotations
 
@@ -213,7 +216,184 @@ def double_elim_spec(team_slots: List[int], grand_final_bo: int) -> Dict[str, An
     }
 
 
-def bracket_spec(kind: str, team_slots: List[int], third_place: bool, final_bo: int) -> Dict[str, Any]:
+# Events valued as a 16-team double-elimination bracket although the fantasy
+# game prices more teams than it has slots (DraculaN S8: eight small groups
+# feed it, the draw unknown). `shared` = the teams competing for fewer slots
+# than their number; each sample leaves the extra team(s) out at random and
+# plays the one left out in a twin of the sample (same draw and match dice,
+# in place of a random other shared team), so every team is valued as if it
+# qualified.
+EVENT_DE16: Dict[int, Dict[str, Any]] = {
+    681: {"shared": [1735, 64, 12]},  # Luminosity, INFINITE, Monte (Group H, two places)
+}
+DE16_SAMPLES = 20000
+DE16_SEED = 681
+
+_DE16_STAGES = [
+    Stage(key="ub_r16", label="UB R1", full="Upper round 1", section="upper", section_title="Upper bracket", bracket="upper", opener=True),
+    Stage(key="ub_qf", label="UB QF", full="Upper quarter-final", section="upper", section_title="Upper bracket", bracket="upper"),
+    Stage(key="bye_r3", label="Bye", full="Round 3 bye", section="upper", section_title="Upper bracket", bracket="upper", pad=True),
+    Stage(key="ub_sf", label="UB SF", full="Upper semi-final", section="upper", section_title="Upper bracket", bracket="upper"),
+    Stage(key="bye_r5", label="Bye", full="Round 5 bye", section="upper", section_title="Upper bracket", bracket="upper", pad=True),
+    Stage(key="ub_final", label="UB Final", full="Upper final", section="upper", section_title="Upper bracket", bracket="upper"),
+    Stage(key="bye_r7", label="Bye", full="Round 7 bye", section="upper", section_title="Upper bracket", bracket="upper", pad=True),
+    Stage(key="lb_r1", label="LB R1", full="Lower round 1", section="lower", section_title="Lower bracket", bracket="lower"),
+    Stage(key="lb_r2", label="LB R2", full="Lower round 2", section="lower", section_title="Lower bracket", bracket="lower"),
+    Stage(key="lb_r3", label="LB R3", full="Lower round 3", section="lower", section_title="Lower bracket", bracket="lower"),
+    Stage(key="lb_sf", label="LB SF", full="Lower semi-final", section="lower", section_title="Lower bracket", bracket="lower"),
+    Stage(key="lb_final", label="LB Final", full="Lower final", section="lower", section_title="Lower bracket", bracket="lower"),
+    Stage(key="cons_final", label="Cons. Final", full="Consolidation final", section="lower", section_title="Lower bracket", bracket="lower"),
+    Stage(key="grand_final", label="Grand Final", full="Grand final", section="upper", section_title="Upper bracket", bracket="upper"),
+]
+
+
+def _de16_matches() -> List[tuple]:
+    """HLTV's doubleElimination16 routing: opening round 1v2 .. 15v16, the
+    upper quarter-final losers into lower round 2 in reverse order, the upper
+    semi losers into the lower semis, the upper-final loser into the
+    consolidation final."""
+    m: List[tuple] = []
+    for i in range(8):
+        m.append((f"ub_r16_{i + 1}", "ub_r16", ("seed", 2 * i), ("seed", 2 * i + 1)))
+    for i in range(4):
+        m.append((f"ub_qf_{i + 1}", "ub_qf", ("win", f"ub_r16_{2 * i + 1}"), ("win", f"ub_r16_{2 * i + 2}")))
+    for i in range(4):
+        m.append((f"lb_r1_{i + 1}", "lb_r1", ("lose", f"ub_r16_{2 * i + 1}"), ("lose", f"ub_r16_{2 * i + 2}")))
+    for i in range(4):
+        m.append((f"lb_r2_{i + 1}", "lb_r2", ("lose", f"ub_qf_{4 - i}"), ("win", f"lb_r1_{i + 1}")))
+    m += [("ub_sf_1", "ub_sf", ("win", "ub_qf_1"), ("win", "ub_qf_2")), ("ub_sf_2", "ub_sf", ("win", "ub_qf_3"), ("win", "ub_qf_4"))]
+    m += [("lb_r3_1", "lb_r3", ("win", "lb_r2_1"), ("win", "lb_r2_2")), ("lb_r3_2", "lb_r3", ("win", "lb_r2_3"), ("win", "lb_r2_4"))]
+    m += [("lb_sf_1", "lb_sf", ("lose", "ub_sf_1"), ("win", "lb_r3_1")), ("lb_sf_2", "lb_sf", ("lose", "ub_sf_2"), ("win", "lb_r3_2"))]
+    m += [("ub_final", "ub_final", ("win", "ub_sf_1"), ("win", "ub_sf_2")), ("lb_final", "lb_final", ("win", "lb_sf_1"), ("win", "lb_sf_2"))]
+    m += [("cons_final", "cons_final", ("lose", "ub_final"), ("win", "lb_final"))]
+    m += [("grand_final", "grand_final", ("win", "ub_final"), ("win", "cons_final"))]
+    return m
+
+
+# Eight scheduled rounds: UB R1 · UB QF + LB R1 · LB R2 · UB SF + LB R3 ·
+# LB SF · UB final + LB final · consolidation final · grand final. Upper
+# winners sit out rounds 3, 5 and 7 (padded with their real games' average);
+# a team knocked out in round r is charged -3 for each of the 8 - r rounds left.
+_DE16_REM = {"lb_r1": 6, "lb_r2": 5, "lb_r3": 4, "lb_sf": 3, "lb_final": 2, "cons_final": 1}
+_DE16_PAD_AFTER = {"ub_qf": "bye_r3", "ub_sf": "bye_r5", "ub_final": "bye_r7"}
+_DE16_LOWER = ["lb_r1", "lb_r2", "lb_r3", "lb_sf", "lb_final", "cons_final", "grand_final"]
+
+
+def double16_spec(team_ids: List[int], grand_final_bo: int, shared: List[int]) -> Dict[str, Any]:
+    if len(team_ids) < 16:
+        raise ValueError(f"the 16-team double elimination needs 16+ teams, got {len(team_ids)}")
+    extra = len(team_ids) - 16
+    shared = [int(t) for t in shared or [] if int(t) in {int(x) for x in team_ids}]
+    if extra and (extra != 1 or len(shared) < 2):
+        raise ValueError(f"{len(team_ids)} teams for 16 slots: one extra team in a shared pool of 2+ is modelled")
+    grand_final_bo = int(grand_final_bo) if int(grand_final_bo or 3) in (1, 3, 5) else 3
+    stages = [Stage(**{**st.__dict__, "series": grand_final_bo if st.key == "grand_final" else 3}) for st in _DE16_STAGES]
+    return {
+        "kind": "double16", "matches": _de16_matches(), "stages": stages, "rem_by_stage": dict(_DE16_REM),
+        "pad_after": dict(_DE16_PAD_AFTER), "advance_match": "grand_final",
+        "missed_after": {k: _DE16_LOWER[i + 1:] for i, k in enumerate(_DE16_LOWER[:-1])}, "pad_rule": "average",
+        "rounds": 8, "shared": shared, "sampled": True,
+    }
+
+
+def double16_paths(spec: Dict[str, Any], team_ids: List[int], probs_by_series: Dict[int, Any],
+                   n: int = DE16_SAMPLES, seed: int = DE16_SEED) -> Paths:
+    """The sampled 16-team double elimination: a random draw of the present
+    teams into the 16 slots per sample, the match dice shared with the twin
+    run that plays the left-out shared team (its rows replace the absent
+    team's). Weights are uniform; outcome_prob is the bracket's own odds."""
+    import numpy as np
+
+    rng = np.random.default_rng(int(seed))
+    T = len(team_ids)
+    stages = spec["stages"]
+    S = len(stages)
+    pos = {st.key: i for i, st in enumerate(stages)}
+    matches = spec["matches"]
+    Mn = len(matches)
+    rows = np.arange(n)
+    U = rng.random((n, Mn))
+    keys = rng.random((n, T))
+    out = np.full(n, -1, dtype=np.int64)
+    perm2 = None
+    if T > 16:
+        others = np.asarray([team_ids.index(int(t)) for t in spec["shared"]], dtype=np.int64)
+        out = others[rng.integers(0, len(others), n)]
+        keys[rows, out] = np.inf
+    perm = np.argsort(keys, axis=1)[:, :16]
+    if T > 16:
+        # the twin: the left-out team takes the slot of another shared team
+        pick = rng.random((n, len(others)))
+        pick[others[None, :] == out[:, None]] = -1.0
+        swap = others[np.argmax(pick, axis=1)]
+        perm2 = np.where(perm == swap[:, None], out[:, None], perm)
+
+    def run(slot_team):
+        opp = np.full((n, T, S), -1, np.int16)
+        won = np.full((n, T, S), -1, np.int8)
+        bo = np.zeros((n, T, S), np.int8)
+        mno = np.zeros((n, T, S), np.int16)
+        pad = np.zeros((n, T, S), np.int8)
+        pen = np.zeros((n, T))
+        elim = np.full((n, T), -1, np.int8)
+        adv = np.zeros((n, T), bool)
+        played = np.zeros((n, T), np.int64)
+        prob = np.ones(n)
+        W: Dict[str, Any] = {}
+        L: Dict[str, Any] = {}
+        ma = np.zeros((n, Mn), np.int16)
+        mb = np.zeros((n, Mn), np.int16)
+        mw = np.zeros((n, Mn), np.int16)
+        for m_i, (key, sk, fa, fb) in enumerate(matches):
+            s = pos[sk]
+            series = int(stages[s].series)
+            a = slot_team[:, int(fa[1])] if fa[0] == "seed" else (W if fa[0] == "win" else L)[str(fa[1])]
+            b = slot_team[:, int(fb[1])] if fb[0] == "seed" else (W if fb[0] == "win" else L)[str(fb[1])]
+            p_a = probs_by_series[series][a, b]
+            b_wins = U[:, m_i] >= p_a
+            w_ = np.where(b_wins, b, a)
+            l_ = np.where(b_wins, a, b)
+            prob *= np.where(b_wins, 1.0 - p_a, p_a)
+            played[rows, a] += 1
+            played[rows, b] += 1
+            opp[rows, a, s] = b
+            opp[rows, b, s] = a
+            won[rows, w_, s] = 1
+            won[rows, l_, s] = 0
+            bo[rows, a, s] = series
+            bo[rows, b, s] = series
+            mno[rows, a, s] = played[rows, a]
+            mno[rows, b, s] = played[rows, b]
+            rem = int(spec["rem_by_stage"].get(sk, 0))
+            if rem > 0:
+                pen[rows, l_] += -3.0 * rem
+                elim[rows, l_] = s
+            if sk in spec["pad_after"]:
+                pad[rows, w_, pos[spec["pad_after"][sk]]] = 1
+            W[key], L[key] = w_, l_
+            ma[:, m_i], mb[:, m_i], mw[:, m_i] = a, b, w_
+            if key == spec["advance_match"]:
+                adv[rows, w_] = True
+        return opp, won, bo, mno, pad, pen, elim, adv, prob, ma, mb, mw
+
+    opp, won, bo, mno, pad, pen, elim, adv, prob, ma, mb, mw = run(perm)
+    if perm2 is not None:
+        t_opp, t_won, t_bo, t_mno, t_pad, t_pen, t_elim, t_adv = run(perm2)[:8]
+        opp[rows, out], won[rows, out], bo[rows, out] = t_opp[rows, out], t_won[rows, out], t_bo[rows, out]
+        mno[rows, out], pad[rows, out], pen[rows, out] = t_mno[rows, out], t_pad[rows, out], t_pen[rows, out]
+        elim[rows, out], adv[rows, out] = t_elim[rows, out], t_adv[rows, out]
+    missed = {pos[k]: [pos[x] for x in v] for k, v in spec["missed_after"].items()}
+    return Paths(
+        team_ids=[int(t) for t in team_ids], stages=list(stages), opp=opp, won=won, bo=bo, match_no=mno, pad=pad, pen=pen,
+        elim_stage=elim, advance=adv, idle_done=np.zeros((n, T, S), dtype=bool), weight=np.full(n, 1.0 / n),
+        outcome_prob=prob, missed_after=missed, pad_rule=spec["pad_rule"], kind="double16",
+        extra={"matches": [list(x) for x in matches], "n_matches": Mn, "match_a": ma, "match_b": mb, "match_w": mw},
+    )
+
+
+def bracket_spec(kind: str, team_slots: List[int], third_place: bool, final_bo: int, shared: Optional[List[int]] = None) -> Dict[str, Any]:
+    if str(kind) == "double16":
+        return double16_spec(team_slots, final_bo, shared or [])
     if str(kind) == "double":
         return double_elim_spec(team_slots, final_bo)
     if str(kind) == "single6":
@@ -226,6 +406,8 @@ def bracket_series(spec: Dict[str, Any]) -> List[int]:
 
 
 def bracket_paths_for(spec: Dict[str, Any], team_slots: List[int], probs_by_series: Dict[int, Any]) -> Paths:
+    if spec.get("kind") == "double16":
+        return double16_paths(spec, team_slots, probs_by_series)
     return bracket_paths(
         [int(t) for t in team_slots], spec["matches"], spec["stages"], spec["rem_by_stage"], spec["pad_after"],
         spec["advance_match"], probs_by_series, pad_rule=spec["pad_rule"], missed_after=spec["missed_after"], kind=spec["kind"],

@@ -358,6 +358,9 @@ class DataScheduler:
         elif task == "season":
             threading.Thread(target=self._run_season_only, args=("manual",), name="scheduler-season", daemon=True).start()
             return {"status": "started", "tasks": ["season"]}
+        elif task == "top20":
+            self._start_top20_history("manual")
+            return {"status": "started", "tasks": ["top20"]}
         else:
             return {"status": "error", "detail": f"Unknown task '{task}'."}
         threading.Thread(

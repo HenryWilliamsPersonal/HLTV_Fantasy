@@ -388,6 +388,8 @@ Promise.all(urls.map((u) => fetch(u, {credentials: 'same-origin'})
 """
 BATCH_EVENTS = 10   # events per browser session (the browser is free between)
 PAUSE = 1.0         # seconds between one event's fetches and the next
+REREAD_DAYS = 7     # an event read this recently is read again with the award lists
+                    # (its MVP can appear before its stats, placements and EVPs settle)
 
 
 def _event_urls(a: Dict) -> List[str]:
@@ -446,7 +448,9 @@ def read(refresh_awards: bool = True) -> str:
         for a in stored_awards(conn):
             if a["year"] >= FIRST_YEAR:
                 events.setdefault(a["event_id"], a)
-        done = {r[0] for r in conn.execute("SELECT event_id FROM top20_events WHERE error IS NULL AND read_at IS NOT NULL")}
+        fresh = time.time() - REREAD_DAYS * 86400 if refresh_awards else 0
+        done = {r[0] for r in conn.execute(
+            "SELECT event_id FROM top20_events WHERE error IS NULL AND read_at IS NOT NULL AND read_at < ?", (fresh or 9e18,))}
         todo = [a for eid, a in events.items() if eid not in done]
         todo.sort(key=lambda a: (-a["year"], -a["event_id"]))
         _STATE.update(total=len(todo))

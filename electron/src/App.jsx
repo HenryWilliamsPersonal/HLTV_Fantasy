@@ -511,7 +511,7 @@ const ALL_TABS = [
   { key: "users", label: "Users" },
   { key: "settings", label: "Settings" },
 ];
-const PUBLIC_TAB_KEYS = ["view", "events", "tournament", "live", "season", "top20", "settings"];
+const PUBLIC_TAB_KEYS = ["view", "events", "tournament", "live", "season", "settings"];
 const visibleTabs = () => (PUBLIC_BUILD ? ALL_TABS.filter((t) => PUBLIC_TAB_KEYS.includes(t.key)) : ALL_TABS);
 const NOT_PUBLISHED = "Valuations for this event have not been published yet.";
 

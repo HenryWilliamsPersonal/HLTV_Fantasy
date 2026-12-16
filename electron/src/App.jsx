@@ -6812,6 +6812,8 @@ function Top20Tab() {
     return m;
   }, [data]);
   const likely = (p) => p.p_pos.reduce((b, v, i, a) => (v > a[b] ? i : b), 0) + 1;
+  const crowdOf = data?.crowd?.players || {};
+  const crowdRank = (pid) => crowdOf[String(pid)]?.rank || null;
   const sorted = useMemo(() => {
     const [key, dir] = sortBy.split(/_(?=asc$|desc$)/);
     const sign = dir === "asc" ? 1 : -1;
@@ -6825,6 +6827,10 @@ function Top20Tab() {
           return likely(p);
         case "pick":
           return pickOf[p.player_id] || 99;
+        case "crowd":
+          return crowdRank(p.player_id) || 999;
+        case "crowd_share":
+          return crowdOf[String(p.player_id)]?.share || 0;
         case "mvp":
         case "evp":
           return p.awards?.[key] || 0;
@@ -6838,7 +6844,7 @@ function Top20Tab() {
       const c = typeof va === "string" ? va.localeCompare(vb) : va - vb;
       return c !== 0 ? c * sign : b.score - a.score;
     });
-  }, [players, sortBy, pickOf]);
+  }, [players, sortBy, pickOf, data]);
   const head = (label, key, opts = {}) => (
     <SortHeader
       sortValue={sortBy}
@@ -6922,6 +6928,7 @@ function Top20Tab() {
                 <th className="num">Exact</th>
                 <th className="num">Within 2</th>
                 <th className="num">Exp pts</th>
+                {data.crowd && <th className="num">Crowd</th>}
                 {past && <th className="num">Actual</th>}
                 {past && <th className="num">Pts</th>}
               </tr>
@@ -6944,6 +6951,7 @@ function Top20Tab() {
                   <td className="num">
                     <strong>{e.expected.toFixed(2)}</strong>
                   </td>
+                  {data.crowd && <td className="num">{crowdRank(e.player_id) || <span className="muted">-</span>}</td>}
                   {past && <td className="num">{e.actual_position || <span className="muted">-</span>}</td>}
                   {past && (
                     <td className={`num ${ptsCls(e.points)}`}>
@@ -7000,6 +7008,8 @@ function Top20Tab() {
               <tr>
                 {head("Player", "player", { asc: true })}
                 {head("Pick", "pick", { num: true, asc: true })}
+                {data.crowd && head("Crowd", "crowd", { num: true, asc: true })}
+                {data.crowd && head("Crowd lists", "crowd_share", { num: true })}
                 {head("Top 20", "top20", { num: true })}
                 {head("Likely", "likely", { num: true, asc: true })}
                 <th>Position odds</th>
@@ -7022,6 +7032,8 @@ function Top20Tab() {
                     </span>
                   </td>
                   <td className="num">{pickOf[p.player_id] ? <strong>{pickOf[p.player_id]}</strong> : <span className="muted">-</span>}</td>
+                  {data.crowd && <td className="num">{crowdRank(p.player_id) || <span className="muted">-</span>}</td>}
+                  {data.crowd && <td className="num">{pct(crowdOf[String(p.player_id)]?.share)}</td>}
                   <td className="num">{pct(p.p_top20)}</td>
                   <td className="num">{p.p_top20 >= 0.5 ? likely(p) : <span className="muted">-</span>}</td>
                   <td>

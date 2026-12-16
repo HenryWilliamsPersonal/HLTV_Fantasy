@@ -139,6 +139,29 @@ def clear_stale_hltv_ranks(keep_team_ids: List[int]) -> int:
     A kept row's twins — other rows with the same HLTV team id, i.e. the same
     team under another spelling (BetBoom / BETBOOM) — are the same team: they
     are never unranked (the refresh loops sync their ranking)."""
+    return _clear_stale_ranks("hltv_rank", "hltv_points", keep_team_ids)
+
+
+def clear_stale_vrs_ranks(keep_team_ids: List[int]) -> int:
+    """The same for the Valve ranking: a team it no longer lists (Monte kept a
+    #19 from an old snapshot) is unranked there, 0 points."""
+    return _clear_stale_ranks("vrs_rank", "vrs_points", keep_team_ids)
+
+
+def team_ids_by_name(names: List[str]) -> List[int]:
+    """Row ids of the named teams (case-insensitive), for rows a refresh has
+    just inserted (their results carry no id)."""
+    want = {str(n or "").strip().lower() for n in names if str(n or "").strip()}
+    if not want:
+        return []
+    conn = connect()
+    try:
+        return [int(r[0]) for r in conn.execute("SELECT team_id, name FROM teams") if str(r[1] or "").strip().lower() in want]
+    finally:
+        conn.close()
+
+
+def _clear_stale_ranks(rank_col: str, points_col: str, keep_team_ids: List[int]) -> int:
     keep = sorted({int(t) for t in keep_team_ids if t})
     if not keep:
         return 0
@@ -147,8 +170,8 @@ def clear_stale_hltv_ranks(keep_team_ids: List[int]) -> int:
         marks = ",".join("?" * len(keep))
         kept_ids = f"SELECT hltv_team_id FROM teams WHERE team_id IN ({marks}) AND hltv_team_id IS NOT NULL"
         cur = conn.execute(
-            f"""UPDATE teams SET hltv_rank = 999
-                WHERE hltv_rank IS NOT NULL AND hltv_rank < 999
+            f"""UPDATE teams SET {rank_col} = 999{f", {points_col} = 0" if points_col == "vrs_points" else ""}
+                WHERE {rank_col} IS NOT NULL AND {rank_col} < 999
                   AND team_id NOT IN ({marks})
                   AND (hltv_team_id IS NULL OR hltv_team_id NOT IN ({kept_ids}))""",
             keep + keep,

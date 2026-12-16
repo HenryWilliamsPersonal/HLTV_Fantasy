@@ -551,9 +551,12 @@ def refresh_hltv_for_all_teams_today():
     # last held; otherwise renamed and dead rosters stay in every top-N scope.
     unranked = 0
     if updated > 0:
-        from backend.data.team_db import clear_stale_hltv_ranks
+        from backend.data.team_db import clear_stale_hltv_ranks, team_ids_by_name
 
-        unranked = clear_stale_hltv_ranks([int(r.get("team_id") or 0) for r in results if r.get("status") == "ok"])
+        ok = [r for r in results if r.get("status") == "ok"]
+        unranked = clear_stale_hltv_ranks(
+            [int(r.get("team_id") or 0) for r in ok] + team_ids_by_name([r["team_name"] for r in ok if not r.get("team_id")])
+        )
     logger.info("HLTV refresh complete: updated=%d inserted=%d failed=%d unranked=%d", updated, inserted, failed, unranked)
     return {
         "status": "ok",
@@ -668,13 +671,23 @@ def refresh_vrs_for_all_teams_today():
             results.append({"team_name": name, "status": "error", "detail": str(exc)})
             failed += 1
 
-    logger.info("VRS refresh complete: updated=%d inserted=%d failed=%d", updated, inserted, failed)
+    # Teams the Valve ranking no longer lists are unranked there now.
+    unranked = 0
+    if updated > 0:
+        from backend.data.team_db import clear_stale_vrs_ranks, team_ids_by_name
+
+        ok = [r for r in results if r.get("status") == "ok"]
+        unranked = clear_stale_vrs_ranks(
+            [int(r.get("team_id") or 0) for r in ok] + team_ids_by_name([r["team_name"] for r in ok if not r.get("team_id")])
+        )
+    logger.info("VRS refresh complete: updated=%d inserted=%d failed=%d unranked=%d", updated, inserted, failed, unranked)
     return {
         "status": "ok",
         "date": today.isoformat(),
         "updated": updated,
         "inserted": inserted,
         "failed": failed,
+        "unranked": unranked,
         "results": results,
     }
 

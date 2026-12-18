@@ -372,8 +372,15 @@ def status() -> Dict:
 
 
 def _fetch(url: str) -> str:
-    from backend.services.hltv_browser import fetch_hltv_html
-    return fetch_hltv_html(url, yield_to_priority=True)
+    """One page; a personal read waiting for the browser goes first and this
+    read waits its turn (up to ~15 min) instead of failing the whole run."""
+    from backend.services.hltv_browser import HLTVBrowserBusy, fetch_hltv_html
+    for _ in range(30):
+        try:
+            return fetch_hltv_html(url, yield_to_priority=True)
+        except HLTVBrowserBusy:
+            time.sleep(30)
+    return fetch_hltv_html(url)
 
 
 # Event pages are read from inside one loaded HLTV page (same-origin fetches
